@@ -176,6 +176,13 @@ npm install && npx playwright test     # real UI, both themes, axe, fold probe (
 .venv/bin/python main.py               # run from the repo
 ```
 
+**Test data to try by hand.** `.venv/bin/python scripts/make_test_data.py [--large]`
+fills `test-data/`, which is not in git. It holds every input format (`measure/`), eight Compare
+pairs with known, planted differences (`compare/`), and two big captures (`large/`, 60 M and
+3.3 G edges). `test-data/README.md` says how to set up each case and what Edge Bench
+reports for it. `test-data/edge-bench-test-data.zip` is the small part, for a Windows PC. The
+files are the same every time the script runs.
+
 **Releasing.** Write the `## <ver> — <date>` section in `CHANGELOG.md` (users
 see it as *What's new*), commit, then run `scripts/release.sh <ver> [--publish <folder>] [--github]`.
 It refuses to release without that section, or from an uncommitted tree. It

@@ -36,6 +36,7 @@ scratch/
 # Keep: package-lock.json, requirements.txt, shared/constants.json, shared/themes.json
 
 # --- Edge Bench ---
+test-data/
 .update/
 dist/
 tests/screenshots/

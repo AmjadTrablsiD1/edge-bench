@@ -25,7 +25,7 @@ echo "==> Copying the app to $DEST"
 rsync -a --delete \
   --exclude '.git' --exclude '.venv' --exclude '/.update' --exclude 'node_modules' --exclude '/dist' \
   --exclude 'ui/node_modules' --exclude '__pycache__' --exclude '.pytest_cache' \
-  --exclude 'tests' --exclude 'test-results' --exclude 'playwright-report' \
+  --exclude 'tests' --exclude 'test-results' --exclude 'playwright-report' --exclude '/test-data' \
   --exclude 'ui/src' --exclude 'ui/public' \
   "$SRC/" "$DEST/"
 
