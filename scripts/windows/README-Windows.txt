@@ -62,6 +62,8 @@ Big captures
   exported through Logic 2; the Coverage tab then says so.
 
 Status
+  0.9.0: the sequence: events sorted by delay, Td between each two, A against
+         B, with figures in the app and in Excel.
   0.8.0: Compare: B can have its own reference; MATCH / NOT MATCHED, and the
          delay between every two channels, A against B.
   0.7.0: updates straight from GitHub (App tab -> Updates, or double-click

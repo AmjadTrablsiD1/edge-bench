@@ -91,6 +91,15 @@ with its reasons:
   the delay from one to the other, A against B. *Between channels* shows them
   as a matrix; click a cell for the numbers. This does not depend on the
   references at all.
+- **Sequence:** the events sorted by their delay from the reference in A, as
+  in "AC detect, then uC high, then amp reset". Td1 is the time from event 1 to
+  event 2, Td2 from event 2 to event 3, and so on. Each step is compared A
+  against B. The *Sequence* tab shows the chain, with every step ✓ or ✗ and its
+  A and B times, and then one row per step with a gauge: the band is the
+  allowed difference, and a dot outside it (an arrow when far out) is a step
+  that does not match. B's own order is written underneath when it differs,
+  with the events that swapped. *1→n* in the toolbar puts the waveform lanes
+  in sequence order, so the waveform reads as a staircase.
 - **The reference moved:** when every channel moved by the same amount but
   they still line up with each other, the result says the reference itself
   moved.
@@ -104,7 +113,11 @@ Differences of up to 2 sample periods are never flagged, because each edge
 time is only good to ±1 sample. The view shows A (teal) above B (purple) in
 every lane, with any shift shaded. The table lists the riskiest channels first
 with the reason, and **Export Excel** writes a *Comparison* sheet plus both
-captures' results and every setting used. Since 0.8.0 the workbook starts with
+captures' results and every setting used. Since 0.9.0 a *Sequence* sheet
+follows, with the steps, the order in A and B, and two Excel charts: Td per
+step for A and B, and B − A as a % of the allowed difference, with the failing
+steps in red and the ±100 % limits drawn. A single capture's workbook gets a
+*Sequence* sheet too (Td per step, with a chart). Since 0.8.0 the workbook starts with
 MATCH / NOT MATCHED and its reasons, adds *Allowed ±* and *Δt matched* per
 channel, a *Channel pairs* sheet, and the reference rule used in A and in B.
 
@@ -171,8 +184,8 @@ along with the Logic 2 it started.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 cd ui && npm install && npm run build && cd ..
-.venv/bin/python -m pytest -q          # core, API, compare, .sal reader, updater, fast indexing (509)
-npm install && npx playwright test     # real UI, both themes, axe, fold probe (54)
+.venv/bin/python -m pytest -q          # core, API, compare, .sal reader, updater, fast indexing (518)
+npm install && npx playwright test     # real UI, both themes, axe, fold probe (58)
 .venv/bin/python main.py               # run from the repo
 ```
 

@@ -4,6 +4,12 @@ What changed in each version, newest first. The app shows these sections as
 "What's new" before an update. Each heading is `## <version> — <date>`, and the
 bullets underneath are written for the people who use Edge Bench.
 
+## 0.9.0 — 2026-11-28
+- The sequence: the events sorted by their delay from the reference. Td1 is the time from the first event to the second, Td2 from the second to the third, and so on. The Measure table shows each channel's place (#) and its Td.
+- Compare: a Sequence tab with the chain of events, each step ✓ or ✗ with its time in A and B, and a gauge per step showing where it falls against the allowed difference. A change in the order of events is named.
+- "1→n" puts the waveform lanes in sequence order, so the waveform reads as a staircase.
+- Excel: a Sequence sheet with the steps and two charts (Td per step for A and B, and B − A against the tolerance with the failing steps in red). A single capture's workbook gets its sequence and a chart too.
+
 ## 0.8.0 — 2026-11-28
 - Compare: B can have its own reference (another channel, edge, occurrence, start time, first-to-change or a cursor), for when the event starts somewhere else in B.
 - A clear MATCH / NOT MATCHED, with the reasons. Per channel, "Δt match" shows whether its delay from the reference matches, and by how much it may differ.

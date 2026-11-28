@@ -2,7 +2,7 @@
 // reason the core found, plus the side-by-side numbers it compared.
 import { useMemo, useState } from "react";
 import { measuredText, num } from "../format";
-import type { ChannelPair, CompareRow, Comparison, Metrics, Verdict } from "../types";
+import type { ChannelPair, CompareRow, Comparison, Metrics, SeqStep, Verdict } from "../types";
 import { rowId } from "./CompareWave";
 import { Pill, Segmented } from "./ui";
 
@@ -22,8 +22,9 @@ const pct = (v: number | null | undefined) => (v === null || v === undefined ? "
 
 export function CompareResults(p: { cmp: Comparison; selected: number | null; onSelect: (i: number) => void }) {
   const [byRisk, setByRisk] = useState(true);
-  const [view, setView] = useState<"channels" | "pairs">("channels");
+  const [view, setView] = useState<"sequence" | "channels" | "pairs">("channels");
   const [pair, setPair] = useState<[number, number] | null>(null);
+  const [step, setStep] = useState<number | null>(null);
   const rows = useMemo(() => {
     const r = [...p.cmp.rows];
     if (byRisk) r.sort((a, b) => ORDER[a.verdict] - ORDER[b.verdict] || rowId(a) - rowId(b));
@@ -32,6 +33,7 @@ export function CompareResults(p: { cmp: Comparison; selected: number | null; on
   const res = p.cmp.resolution_s;
   const sel = p.cmp.rows.find((r) => rowId(r) === p.selected) ?? null;
   const selPair = view === "pairs" && pair ? p.cmp.pairs.find((x) => x.i === pair[0] && x.j === pair[1]) ?? null : null;
+  const selStep = view === "sequence" && step !== null ? p.cmp.steps.find((x) => x.k === step) ?? null : null;
   const dt = (m: Metrics | null) => (m && (m.status === "ok" || m.status === "reference") ? measuredText(m.dt, res)
     : m ? p.cmp.status_labels[m.status] ?? m.status : "—");
 
@@ -40,10 +42,12 @@ export function CompareResults(p: { cmp: Comparison; selected: number | null; on
       <div className="table-wrap" data-test="compare-results">
         <div className="results-tabs">
           <Segmented label="Compare view" value={view} testId="compare-view" onChange={(v) => setView(v)}
-            options={[{ value: "channels", label: `Δt from the reference ${p.cmp.outcome.channels.matched}/${p.cmp.outcome.channels.compared}` },
+            options={[{ value: "sequence", label: `Sequence ${p.cmp.outcome.steps.matched}/${p.cmp.outcome.steps.compared}` },
+                      { value: "channels", label: `Δt from the reference ${p.cmp.outcome.channels.matched}/${p.cmp.outcome.channels.compared}` },
                       { value: "pairs", label: `Between channels ${p.cmp.outcome.pairs.matched}/${p.cmp.outcome.pairs.compared}` }]} />
         </div>
-        {view === "pairs" ? <PairMatrix cmp={p.cmp} selected={pair} onSelect={setPair} /> : (
+        {view === "sequence" ? <SequenceView cmp={p.cmp} selected={step} onSelect={setStep} />
+          : view === "pairs" ? <PairMatrix cmp={p.cmp} selected={pair} onSelect={setPair} /> : (
         <table className="results">
           <thead>
             <tr>
@@ -84,9 +88,118 @@ export function CompareResults(p: { cmp: Comparison; selected: number | null; on
         )}
       </div>
       <div className="evidence-panel" data-test="compare-evidence" tabIndex={0} aria-label="Why this channel was flagged">
-        {selPair ? <PairDetail cmp={p.cmp} x={selPair} /> : sel && view === "channels" ? <Detail cmp={p.cmp} r={sel} /> : <Summary cmp={p.cmp} />}
+        {selStep ? <StepDetail cmp={p.cmp} x={selStep} /> : selPair ? <PairDetail cmp={p.cmp} x={selPair} />
+          : sel && view === "channels" ? <Detail cmp={p.cmp} r={sel} /> : <Summary cmp={p.cmp} />}
       </div>
     </div>
+  );
+}
+
+const signed = (v: number | null, res: number | null) => (v === null ? "—" : `${v > 0 ? "+" : ""}${measuredText(v, res)}`);
+const GAUGE = { w: 132, h: 16, band: 1, max: 3 };      // ±1 = the allowed difference, drawn out to ±3
+
+/** B − A against the allowed difference: the band is ±allowed; a dot outside it is a step that does not match. */
+function Gauge({ x, res }: { x: SeqStep; res: number | null }) {
+  const unit = (GAUGE.w - 16) / (2 * GAUGE.max);
+  const mid = GAUGE.w / 2;
+  const r = x.delta === null || x.limit <= 0 ? null : x.delta / x.limit;
+  const clipped = r !== null && Math.abs(r) > GAUGE.max;
+  const cx = r === null ? mid : mid + Math.max(-GAUGE.max, Math.min(GAUGE.max, r)) * unit;
+  const what = x.delta === null ? "not in B" : `B − A ${signed(x.delta, res)}, allowed ±${measuredText(x.limit, res)}`;
+  return (
+    <svg width={GAUGE.w} height={GAUGE.h} className="gauge" role="img" aria-label={`Td${x.k}: ${what}`}>
+      <title>{what}</title>
+      <rect x={mid - unit} y={2} width={2 * unit} height={GAUGE.h - 4} rx={3} className="gauge-band" />
+      <line x1={8} x2={GAUGE.w - 8} y1={GAUGE.h / 2} y2={GAUGE.h / 2} className="gauge-axis" />
+      <line x1={mid} x2={mid} y1={1} y2={GAUGE.h - 1} className="gauge-zero" />
+      {r === null ? <text x={mid} y={GAUGE.h - 4} textAnchor="middle" className="gauge-none">—</text>
+        : clipped ? <path d={r > 0 ? `M${cx - 5},${GAUGE.h / 2 - 5} L${cx + 3},${GAUGE.h / 2} L${cx - 5},${GAUGE.h / 2 + 5} Z`
+                                  : `M${cx + 5},${GAUGE.h / 2 - 5} L${cx - 3},${GAUGE.h / 2} L${cx + 5},${GAUGE.h / 2 + 5} Z`}
+                    className={x.matched ? "gauge-dot ok" : "gauge-dot bad"} />
+        : <circle cx={cx} cy={GAUGE.h / 2} r={4.5} className={x.matched ? "gauge-dot ok" : "gauge-dot bad"} />}
+    </svg>
+  );
+}
+
+/** The events in A's order with the step between each two, then every step as a row with its gauge. */
+function SequenceView(p: { cmp: Comparison; selected: number | null; onSelect: (k: number | null) => void }) {
+  const c = p.cmp, res = c.resolution_s;
+  const name = new Map(c.rows.map((r) => [rowId(r), r.name_a ?? r.name_b ?? ""]));
+  if (!c.steps.length) {
+    return <p className="body-text pad">No sequence: fewer than two events after the reference in A.</p>;
+  }
+  const differs = c.sequence.swapped.length > 0 || c.sequence.order_a.filter((i) => c.sequence.order_b.includes(i)).join() !==
+    c.sequence.order_b.filter((i) => c.sequence.order_a.includes(i)).join();
+  return (
+    <div className="seq" data-test="sequence">
+      <ol className="seq-chain" aria-label="Events in A's order and the step between each two">
+        <li className="seq-event start">{c.steps[0].name_i}</li>
+        {c.steps.map((x) => (
+          <li key={x.k} className="seq-link">
+            <button type="button" className={`seq-step ${x.matched ? "ok" : "bad"} ${p.selected === x.k ? "selected" : ""}`}
+              onClick={() => p.onSelect(p.selected === x.k ? null : x.k)} data-test={`seq-step-${x.k}`}>
+              <span className="seq-k">{x.matched ? "✓" : "✗"} Td{x.k}</span>
+              <span className="sr-only">{x.name_i} to {x.name_j}, {x.matched ? "matched" : "differs"}: A</span>
+              <span className="mono">{measuredText(x.td_a, res)}</span>
+              <span className="sr-only">, B</span>
+              <span className="mono seq-b">{x.td_b === null ? "— in B" : measuredText(x.td_b, res)}</span>
+            </button>
+            <span className="seq-event">{x.name_j}</span>
+          </li>
+        ))}
+      </ol>
+      {differs && (
+        <p className="seq-note warn-text" data-test="seq-order-b">Order in B: {c.sequence.order_b.map((i) => name.get(i)).join(" → ")}
+          {c.sequence.swapped.length ? ` — ${c.sequence.swapped.map(([i, j]) => `${name.get(j)} before ${name.get(i!)}`).join(", ")}` : ""}</p>
+      )}
+      {c.sequence.extra_b.length > 0 && (
+        <p className="seq-note">Only in B (no edge after the reference in A): {c.sequence.extra_b.map((i) => `D${i} ${name.get(i)}`).join(", ")}</p>
+      )}
+      <table className="results seq-table">
+        <thead>
+          <tr><th>Step</th>
+            <th title="B − A against the allowed difference: the band is ±allowed, a dot outside it does not match">Deviation</th>
+            <th className="num-col">B − A</th><th>From → to</th><th className="num-col">Td A</th><th className="num-col">Td B</th>
+            <th className="num-col">Allowed ±</th></tr>
+        </thead>
+        <tbody>
+          {c.steps.map((x) => (
+            <tr key={x.k} className={`${p.selected === x.k ? "selected" : ""} ${x.matched ? "" : "v-critical"}`} tabIndex={0}
+              onClick={() => p.onSelect(x.k)} onKeyDown={(e) => { if (e.key === "Enter") p.onSelect(x.k); }} data-test={`seq-row-${x.k}`}>
+              <td className="mono">{x.matched ? "✓" : "✗"} Td{x.k}</td>
+              <td><Gauge x={x} res={res} /></td>
+              <td className={`num-col mono strong ${x.matched ? "" : "bad"}`}>{signed(x.delta, res)}</td>
+              <td className="name-cell">{x.i === null ? x.name_i : `D${x.i} ${x.name_i}`} → D{x.j} {x.name_j}{x.swapped ? " (order swapped)" : ""}</td>
+              <td className="num-col mono">{measuredText(x.td_a, res)}</td>
+              <td className="num-col mono">{x.td_b === null ? "—" : measuredText(x.td_b, res)}</td>
+              <td className="num-col mono">±{measuredText(x.limit, res)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StepDetail({ cmp, x }: { cmp: Comparison; x: SeqStep }) {
+  const res = cmp.resolution_s;
+  return (
+    <>
+      <div className="evidence-head">
+        <span className="eyebrow">Td{x.k} · {x.name_i} → {x.name_j}</span>
+        <Pill tone={x.matched ? "ok" : "miss"}>{x.matched ? "Matched" : "Differs"}</Pill>
+      </div>
+      <table className="ab-table" data-test="step-detail">
+        <thead><tr><th></th><th className="a">A · baseline</th><th className="b">B · new</th></tr></thead>
+        <tbody><tr><th>Td{x.k}</th><td>{measuredText(x.td_a, res)}</td><td>{x.td_b === null ? "no edge after the reference" : measuredText(x.td_b, res)}</td></tr></tbody>
+      </table>
+      <p className="body-text">
+        {x.td_b === null ? `${x.name_i} or ${x.name_j} has no edge after B's reference, so this step is missing in B.`
+          : <>B − A: <b>{signed(x.delta, res)}</b>, allowed ±{measuredText(x.limit, res)}.{" "}
+            {x.swapped ? `In B, ${x.name_j} came before ${x.name_i}.` : ""}</>}
+        {" "}Td{x.k} is the time from event {x.k} to event {x.k + 1}, with the events sorted by their delay from the reference in A.
+      </p>
+    </>
   );
 }
 
@@ -155,7 +268,7 @@ function Outcome({ cmp }: { cmp: Comparison }) {
   return (
     <div className={`outcome ${o.matched ? "ok" : "bad"}`} data-test="compare-outcome-detail" role="status">
       <b>{o.headline}</b>
-      <span>Δt from the reference {o.channels.matched}/{o.channels.compared} · between channels {o.pairs.matched}/{o.pairs.compared}</span>
+      <span>Sequence {o.steps.matched}/{o.steps.compared} · Δt from the reference {o.channels.matched}/{o.channels.compared} · between channels {o.pairs.matched}/{o.pairs.compared}</span>
       {o.reasons.length > 0 && <ul tabIndex={0} aria-label="Why not matched">{o.reasons.map((r, k) => <li key={k}>{r}</li>)}</ul>}
     </div>
   );

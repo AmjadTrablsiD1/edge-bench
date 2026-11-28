@@ -127,6 +127,22 @@ class Pair:
     matched: bool
 
 
+@dataclass
+class SeqStep:
+    """Td<k> of the sequence (A's order): from event k to event k+1, in A and in B."""
+    k: int
+    i: int | None               # from: row id (None: the cursor, event 1)
+    j: int                      # to: row id
+    name_i: str
+    name_j: str
+    td_a: float
+    td_b: float | None          # None: one of the two events has no edge after B's reference
+    delta: float | None
+    limit: float
+    matched: bool
+    swapped: bool = False       # B has them the other way round (td_b < 0)
+
+
 REF_FIELDS = ("ref_mode", "ref_channel", "ref_edge", "occurrence", "search_from_s", "cursor_s")
 
 
@@ -148,6 +164,8 @@ class Comparison:
     result_b: Result
     activity: bool = True       # False: edges / time high / shortest pulse were not looked at yet
     pairs: list[Pair] = field(default_factory=list)
+    steps: list[SeqStep] = field(default_factory=list)
+    sequence: dict = field(default_factory=dict)      # orders in A and B, swaps, events only in B -- see _sequence
     outcome: dict = field(default_factory=dict)       # the MATCH / NOT MATCHED verdict, see _outcome
     settings_b: Settings | None = None                # what B was measured with (its own reference)
 
@@ -386,7 +404,46 @@ def _pairs(rows: list[Row], tol: Tolerance, res: float | None) -> list[Pair]:
     return out
 
 
-def _outcome(rows: list[Row], pairs: list[Pair], ra: Result, rb: Result, res: float | None) -> dict:
+def _sequence(rows: list[Row], ra: Result, rb: Result, tol: Tolerance, res: float | None) -> tuple[list[SeqStep], dict]:
+    """The sequence in A's order (app/sequence.py), each step against the same step in B.
+
+    Events are rows with an edge after the reference in A, sorted by A's Δt
+    (equal Δt: the reference row first, then channel order).  A cursor
+    reference starts the chain as a point in time.  Td_k in B is the time
+    between the same two channels in B; when B has them the other way round
+    it is negative and the step is marked swapped.
+    """
+    ref = ra.reference
+    if ref is None:
+        return [], {"order_a": [], "order_b": [], "start": None, "extra_b": [], "swapped": []}
+    found_a = sorted((r for r in rows if r.a is not None and r.a.status in ("ok", "reference") and r.a.dt is not None),
+                     key=lambda r: (r.a.dt, r.a.status != "reference", r.index))
+    found_b = sorted((r for r in rows if r.b is not None and r.b.status in ("ok", "reference") and r.b.dt is not None),
+                     key=lambda r: (r.b.dt, r.b.status != "reference", r.index))
+    chain: list[Row | None] = ([None] if ref.channel is None else []) + found_a      # None: the cursor at 0
+    name = lambda r: ref.name if r is None else (r.name_a or r.name_b or "")        # noqa: E731
+    out = []
+    for k, (x, y) in enumerate(zip(chain, chain[1:]), 1):
+        td_a = y.a.dt - (0.0 if x is None else x.a.dt)
+        ok_b = y.b is not None and y.b.status in ("ok", "reference") and y.b.dt is not None and (
+            x is None or (x.b is not None and x.b.status in ("ok", "reference") and x.b.dt is not None))
+        td_b = (y.b.dt - (0.0 if x is None else x.b.dt)) if ok_b and rb.reference is not None else None
+        limit = _time_limit(td_a, tol, res)
+        delta = None if td_b is None else td_b - td_a
+        out.append(SeqStep(k=k, i=None if x is None else x.index, j=y.index, name_i=name(x), name_j=name(y),
+                           td_a=td_a, td_b=td_b, delta=delta, limit=limit,
+                           matched=delta is not None and _within(delta, limit, res),
+                           swapped=td_b is not None and td_b < 0 and td_a >= 0 and not _within(td_b, 0.0, res)))
+    in_a = {r.index for r in found_a}
+    return out, {"start": ref.name if ref.channel is None else None,
+                 "order_a": [r.index for r in found_a],
+                 "order_b": [r.index for r in found_b],
+                 "extra_b": [r.index for r in found_b if r.index not in in_a],
+                 "swapped": [[st.i, st.j] for st in out if st.swapped]}
+
+
+def _outcome(rows: list[Row], pairs: list[Pair], ra: Result, rb: Result, res: float | None,
+             seq: list[SeqStep] | None = None) -> dict:
     """MATCH or NOT MATCHED, how many channels and pairs matched, and why -- most important first."""
     def names(rs):
         shown = [f"D{r.index} {r.name_a or r.name_b}" for r in rs[:K.outcome_names]]
@@ -410,6 +467,15 @@ def _outcome(rows: list[Row], pairs: list[Pair], ra: Result, rb: Result, res: fl
         reasons.append(f"An edge after the reference in A but not in B: {names(only_a)}.")
     if only_b:
         reasons.append(f"An edge after the reference in B but not in A: {names(only_b)}.")
+    seq = seq or []
+    seq_bad = [st for st in seq if not st.matched]
+    if seq_bad:
+        def step_text(st):
+            what = "not in B" if st.delta is None else f"{fmt_time(st.delta, res, True)}"
+            return f"Td{st.k} {st.name_i} → {st.name_j} ({what}{', order swapped' if st.swapped else ''})"
+        shown = ", ".join(step_text(st) for st in seq_bad[:K.outcome_names])
+        more = f" and {len(seq_bad) - K.outcome_names} more" if len(seq_bad) > K.outcome_names else ""
+        reasons.append(f"Sequence: {len(seq_bad)} of {len(seq)} steps differ: {shown}{more}.")
     if pair_bad:
         reasons.append(f"Between channels, {len(pair_bad)} of {len(pairs)} pairs differ.")
     if missing:
@@ -434,6 +500,7 @@ def _outcome(rows: list[Row], pairs: list[Pair], ra: Result, rb: Result, res: fl
             "channels": {"matched": len(compared) - len(dt_bad), "compared": len(compared)},
             "pairs": {"matched": len(pairs) - len(pair_bad), "compared": len(pairs)},
             "other": len(other), "missing": len(missing), "reference_shift": shifted,
+            "steps": {"matched": len(seq) - len(seq_bad), "compared": len(seq)},
             "headline": "MATCH" if matched else "NOT MATCHED", "reasons": reasons}
 
 
@@ -519,11 +586,15 @@ def compare(cap_a: Capture, cap_b: Capture, s: Settings, tol: Tolerance | None =
 
     summary = {v: sum(1 for r in rows if r.verdict == v) for v in K.verdicts}
     links = _pairs(rows, tol, res)
+    seq, seq_info = _sequence(rows, ra, rb, tol, res)
+    swaps = [st for st in seq if st.swapped and st.matched]
+    if swaps:                                     # the other way round, but within tolerance: worth saying
+        notes.append("Order in B differs within tolerance: " + "; ".join(f"{st.name_j} before {st.name_i}" for st in swaps) + ".")
     return Comparison(
         file_a=str(cap_a.path), file_b=str(cap_b.path),
         reference_a=asdict(ra.reference) if ra.reference else None,
         reference_b=asdict(rb.reference) if rb.reference and not ref_problem else None,
         span_s=span, resolution_s=res, tolerance=tol, settings=s, match=match, rows=rows,
         summary=summary, notes=notes + ra.notes + [n for n in rb.notes if n not in ra.notes],
-        result_a=ra, result_b=rb, activity=activity, pairs=links,
-        outcome=_outcome(rows, links, ra, rb, res), settings_b=sb)
+        result_a=ra, result_b=rb, activity=activity, pairs=links, steps=seq, sequence=seq_info,
+        outcome=_outcome(rows, links, ra, rb, res, seq), settings_b=sb)

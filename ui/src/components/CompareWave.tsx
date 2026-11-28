@@ -22,6 +22,7 @@ interface Props {
   selected: number | null;
   onSelect: (index: number) => void;
   onCursor: (t: number) => void;    // double-click: a cursor at this time after each reference
+  laneOrder: "channel" | "sequence";  // sequence: lanes in the order the events happened in A
   theme: string;
 }
 
@@ -50,8 +51,12 @@ export function CompareWave(p: Props) {
   const overlay = useRef<HTMLCanvasElement>(null);
   const drag = useRef<{ x: number; view: View; moved: boolean } | null>(null);
 
-  const indices = p.cmp ? p.cmp.rows.map(rowId)
+  const byChannel = p.cmp ? p.cmp.rows.map(rowId)
     : [...new Set([...p.capA.channels, ...p.capB.channels].map((c) => c.index))].sort((a, b) => a - b);
+  // sequence: A's events in order, then events only in B, then channels with no edge after the reference
+  const indices = p.laneOrder === "sequence" && p.cmp
+    ? [...new Set([...p.cmp.sequence.order_a, ...p.cmp.sequence.extra_b, ...byChannel])].filter((i) => byChannel.includes(i))
+    : byChannel;
   const n = indices.length;
   const refA = p.cmp?.reference_a?.time ?? p.capA.begin;
   const refB = p.cmp?.reference_b?.time ?? p.capB.begin;
@@ -182,7 +187,7 @@ export function CompareWave(p: Props) {
     ctx.strokeStyle = token("line");
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(g.gutter + 0.5, 0); ctx.lineTo(g.gutter + 0.5, h); ctx.stroke();
-  }, [waveA, waveB, p.cmp, p.view, p.selected, p.theme, n, refA, refB]);
+  }, [waveA, waveB, p.cmp, p.view, p.selected, p.theme, n, refA, refB, indices.join(",")]);
 
   // fetch both captures' windows, each shifted onto its own reference
   useEffect(() => {
@@ -234,7 +239,7 @@ export function CompareWave(p: Props) {
 
   const full = Math.max(p.capA.end - p.capA.begin, p.capB.end - p.capB.begin) * 1.2 || 1;
   return (
-    <div className="viewport" data-test="compare-viewport" data-t0={p.view.t0} data-t1={p.view.t1}>
+    <div className="viewport" data-test="compare-viewport" data-t0={p.view.t0} data-t1={p.view.t1} data-lanes={indices.join(",")}>
       <canvas ref={ref} className="viewport-host" aria-label="Baseline and new capture, channel by channel, aligned on their reference edges" />
       <canvas ref={overlay} className="viewport-host overlay"
         onWheel={(e) => {

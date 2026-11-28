@@ -157,6 +157,12 @@ def cases() -> list[dict]:
              planted="Nothing: both are Logic 2 exports of the same Logic 8 capture.",
              setup="Reference in A: Channel D0, Rising.  Add the A_logic8_bin folder itself (Folder… or paste its path).",
              settings={"ref_channel": 0, "ref_edge": "rising"}, expect="MATCH"),
+        dict(folder="09_order_swapped", title="Two events in the other order",
+             a=("A_board.sal", board()), b=("B_reset_after_pll.sal", board(shift={"RESET_N": 9250 * US})),
+             planted="In B, RESET_N is released at 9.5 ms, after PLL_LOCK locks (9 ms): in A it came first (0.25 ms).",
+             setup="Reference in A: Channel D4 PWR_GOOD, Rising. Reference in B: Same as A.  Open the Sequence tab: "
+                   "the order in B is shown under the chain, and the steps around RESET_N are red.",
+             settings=ref_pg, expect="NOT MATCHED"),
     ]
 
 
@@ -249,6 +255,10 @@ def what_edge_bench_says(case: dict, a: Path, b: Path) -> dict:
     s = Settings(**case["settings"])
     c = compare.compare(ca, cb, s, match=case.get("match", "number"), reference_b=case.get("reference_b"))
     out = {"headline": c.outcome["headline"], "channels": c.outcome["channels"], "pairs": c.outcome["pairs"],
+           "steps": c.outcome["steps"],
+           "sequence": [f"Td{x.k} {x.name_i} → {x.name_j}: A {x.td_a * 1e3:.6g} ms, B "
+                        + ("—" if x.td_b is None else f"{x.td_b * 1e3:.6g} ms") + (" ✓" if x.matched else " ✗")
+                        for x in c.steps],
            "reasons": c.outcome["reasons"], "summary": c.summary}
     if case.get("reference_b"):
         same = compare.compare(ca, cb, s, match=case.get("match", "number"))
@@ -333,9 +343,11 @@ def readme(results: list[dict], version: str, large: Path) -> str:
                   f"- **Files:** `{r['a']}` (A, baseline), `{r['b']}` (B, new)",
                   f"- **Planted:** {r['planted']}",
                   f"- **Setup:** {r['setup']}",
-                  f"- **Edge Bench says:** **{said['headline']}** — Δt from the reference {said['channels']['matched']}/"
+                  f"- **Edge Bench says:** **{said['headline']}** — sequence {said['steps']['matched']}/{said['steps']['compared']} steps, "
+                  f"Δt from the reference {said['channels']['matched']}/"
                   f"{said['channels']['compared']}, between channels {said['pairs']['matched']}/{said['pairs']['compared']}"]
         lines += [f"  - {x}" for x in said["reasons"]]
+        lines += ["- **Sequence (events sorted by Δt in A; Td = time to the next event):**"] + [f"  - {x}" for x in said["sequence"]]
         if "with_same_reference" in said:
             w = said["with_same_reference"]
             lines += [f"- **With Reference in B: Same as A instead:** **{w['headline']}**"] + [f"  - {x}" for x in w["reasons"]]

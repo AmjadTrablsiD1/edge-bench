@@ -10,15 +10,31 @@ const TONE: Record<ChannelResult["status"], "ok" | "ref" | "miss" | "muted"> = {
   ok: "ok", reference: "ref", no_edge: "miss", out_of_window: "miss", no_data: "miss", excluded: "muted",
 };
 
-type SortKey = "index" | "dt";
+type SortKey = "index" | "dt" | "seq";
+
+/** The sequence: channels with an edge after the reference, by Δt (the reference first among equals);
+ *  each gets its place (1 = the first event) and Td, the time since the event before it. */
+export function sequenceOf(r: Result): Map<number, { pos: number; td: number | null }> {
+  const found = r.channels.filter((c) => (c.status === "ok" || c.status === "reference") && c.dt !== null)
+    .sort((a, b) => a.dt! - b.dt! || Number(a.status !== "reference") - Number(b.status !== "reference") || a.index - b.index);
+  const cursor = r.reference !== null && r.reference.channel === null;   // the cursor is event 1, not a channel
+  const out = new Map<number, { pos: number; td: number | null }>();
+  found.forEach((c, k) => {
+    const prev = k > 0 ? found[k - 1].dt! : cursor ? 0 : null;
+    out.set(c.index, { pos: k + 1 + (cursor ? 1 : 0), td: prev === null ? null : c.dt! - prev });
+  });
+  return out;
+}
 
 export function Results(p: { result: Result; selected: number | null; onSelect: (i: number) => void }) {
   const [sort, setSort] = useState<SortKey>("index");
+  const seq = useMemo(() => sequenceOf(p.result), [p.result]);
   const rows = useMemo(() => {
     const r = [...p.result.channels];
     if (sort === "dt") r.sort((a, b) => (a.dt ?? Infinity) - (b.dt ?? Infinity) || a.index - b.index);
+    if (sort === "seq") r.sort((a, b) => (seq.get(a.index)?.pos ?? Infinity) - (seq.get(b.index)?.pos ?? Infinity) || a.index - b.index);
     return r;
-  }, [p.result, sort]);
+  }, [p.result, sort, seq]);
   const sel = p.result.channels.find((c) => c.index === p.selected) ?? null;
   const found = p.result.channels.filter((c) => c.status === "ok").length;
   const considered = p.result.channels.filter((c) => c.status !== "excluded" && c.status !== "reference").length;
@@ -35,6 +51,9 @@ export function Results(p: { result: Result; selected: number | null; onSelect: 
               <th>Edge</th>
               <th className="sortable num-col" aria-sort={sort === "dt" ? "ascending" : "none"} onClick={() => setSort("dt")}
                 title="Sort by Δt">Δt {sort === "dt" ? "▲" : ""}</th>
+              <th className="sortable num-col" aria-sort={sort === "seq" ? "ascending" : "none"} onClick={() => setSort("seq")}
+                title="Place in the sequence: 1 = the first event after the reference">#{sort === "seq" ? " ▲" : ""}</th>
+              <th className="num-col" title="Td: time since the event before it in the sequence">Td</th>
               <th className="num-col">Edge at</th>
               <th className="num-col" title="Level when the reference edge happened">Level@ref</th>
               <th className="num-col">Edges</th>
@@ -52,6 +71,8 @@ export function Results(p: { result: Result; selected: number | null; onSelect: 
                 <td className="num-col mono strong" data-test={`dt-${c.index}`}>
                   {c.status === "out_of_window" ? <span className="muted">&gt; window</span> : measuredText(c.dt, p.result.resolution_s)}
                 </td>
+                <td className="num-col mono" data-test={`seq-${c.index}`}>{seq.get(c.index)?.pos ?? "—"}</td>
+                <td className="num-col mono" data-test={`td-${c.index}`}>{measuredText(seq.get(c.index)?.td ?? null, p.result.resolution_s)}</td>
                 <td className="num-col mono">{measuredText(c.time, p.result.resolution_s)}</td>
                 <td className="num-col mono">{c.level_at_ref ?? "—"}</td>
                 <td className="num-col mono">{c.edges_total.toLocaleString()}</td>

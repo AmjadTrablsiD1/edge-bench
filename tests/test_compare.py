@@ -136,7 +136,7 @@ def test_compare_workbook(pair, tmp_path):
     c = compare(a, b, Settings(ref_channel=0))
     out = excel.write_comparison(c, tmp_path / "cmp.xlsx", unit="µs")
     wb = load_workbook(out)
-    assert wb.sheetnames == ["Comparison", "Channel pairs", "Baseline (A)", "New (B)", "Settings"]
+    assert wb.sheetnames == ["Comparison", "Sequence", "Channel pairs", "Baseline (A)", "New (B)", "Settings"]
     ws = wb["Comparison"]
     assert ws["A1"].value == "NOT MATCHED" and "3 of 8 channels match" not in ws["B1"].value
     assert ws["B1"].value.startswith("Δt from the reference: 5 of 8 channels match")

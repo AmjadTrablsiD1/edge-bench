@@ -15,11 +15,15 @@ import math
 from pathlib import Path
 
 from openpyxl import Workbook
+from openpyxl.chart import BarChart, LineChart, Reference
+from openpyxl.chart.label import DataLabelList
+from openpyxl.chart.marker import DataPoint
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from app.constants import C
 from app.measure import Result
+from app.sequence import steps as sequence_steps
 
 X = C.excel
 _HEAD_FILL = PatternFill("solid", fgColor=X.header_fill)
@@ -94,6 +98,7 @@ def write(results: list[Result], out: Path, unit: str = C.units.default_export_u
     wb = Workbook()
 
     _results_sheet(wb.active, X.sheet_results, results, unit)
+    _sequence_sheet_measure(wb, results, unit)
 
     # ---- Batch matrix ------------------------------------------------------
     if len(results) > 1:
@@ -156,6 +161,148 @@ def write(results: list[Result], out: Path, unit: str = C.units.default_export_u
     out.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out)
     return out
+
+
+# ---------------------------------------------------------------- sequence
+
+def _fill(chart_series, hex_color: str) -> None:
+    chart_series.graphicalProperties.solidFill = hex_color
+    chart_series.graphicalProperties.line.solidFill = hex_color
+
+
+def _bar_chart(title: str, y_title: str, horizontal: bool) -> BarChart:
+    ch = BarChart()
+    ch.type = "bar" if horizontal else "col"
+    ch.grouping = "clustered"
+    ch.title = title
+    ch.y_axis.title = y_title
+    ch.y_axis.majorGridlines = None
+    ch.legend.position = "b"
+    ch.gapWidth = 60
+    ch.overlap = -10
+    if horizontal:                         # Td1 at the top, as in the table
+        ch.x_axis.scaling.orientation = "maxMin"
+    ch.x_axis.delete = False
+    ch.y_axis.delete = False
+    return ch
+
+
+def _sequence_sheet_measure(wb, results: list[Result], unit: str) -> None:
+    """Per capture: the events in the order they happened, and Td from each to the next (+ a chart)."""
+    sc = unit_scale(unit)
+    ws = wb.create_sheet(X.sheet_sequence)
+    _header(ws, ["Capture", "Step", "From", "To", f"Td [{unit}]", f"Δt of 'To' from the reference [{unit}]"],
+            [X.name_col_width, 8, 22, 22, X.col_width, 18])
+    charts = 0
+    for res in results:
+        st = sequence_steps(res)
+        first = ws.max_row + 1
+        by = {c.index: c for c in res.channels}
+        for x in st:
+            ws.append([Path(res.file).name, f"Td{x.k}", f"D{x.i} {x.name_i}" if x.i is not None else x.name_i,
+                       f"D{x.j} {x.name_j}", _num(x.td, sc, res.resolution_s), _num(by[x.j].dt, sc, res.resolution_s)])
+            for c in (5, 6):
+                ws.cell(row=ws.max_row, column=c).number_format = "0.0########"
+        if st and charts < X.chart_max_captures:
+            ch = _bar_chart(f"Td per step · {Path(res.file).name}", f"Td [{unit}]", horizontal=True)
+            ch.add_data(Reference(ws, min_col=5, min_row=first, max_row=ws.max_row), titles_from_data=False)
+            ch.set_categories(Reference(ws, min_col=2, min_row=first, max_row=ws.max_row))
+            _fill(ch.series[0], X.chart_a)
+            ch.legend = None                                   # one series: the title says what it is
+            ch.height, ch.width = max(6, 1.0 + 0.6 * len(st)), 16
+            ws.add_chart(ch, f"H{2 + charts * (int(ch.height * 2) + 2)}")
+            charts += 1
+        ws.append([])
+    if ws.max_row > 1:
+        ws.auto_filter.ref = f"A1:F{ws.max_row}"
+
+
+def _sequence_sheet_compare(wb, cmp, unit: str) -> None:
+    """The steps in A's order, A against B, and two charts: Td per step, and B − A against the tolerance."""
+    sc, res = unit_scale(unit), cmp.resolution_s
+    ws = wb.create_sheet(X.sheet_sequence, 1)
+    o = cmp.outcome
+    steps_ok = o.get("steps", {"matched": 0, "compared": 0})
+    ws.append([f"Sequence: {steps_ok['matched']} of {steps_ok['compared']} steps match",
+               "Events sorted by their time after the reference in A; Td<k> is the time from event k to event k+1."])
+    ws.cell(row=1, column=1).font = Font(bold=True, size=13)
+    ws.cell(row=1, column=1).fill = PatternFill("solid", fgColor=X.match_fill if steps_ok["matched"] == steps_ok["compared"]
+                                                else X.miss_fill)
+    name = {r.index: (r.name_a or r.name_b) for r in cmp.rows}
+    order_b = " → ".join(f"{name.get(i, i)}" for i in cmp.sequence.get("order_b", []))
+    order_a = " → ".join(f"{name.get(i, i)}" for i in cmp.sequence.get("order_a", []))
+    ws.append(["Order in A", order_a])
+    ws.append(["Order in B", order_b + ("   (differs)" if cmp.sequence.get("swapped") else "")])
+    extra = cmp.sequence.get("extra_b", [])
+    if extra:
+        ws.append(["Only in B", ", ".join(f"D{i} {name.get(i, i)}" for i in extra)])
+    ws.append([])
+    top = ws.max_row + 1
+    cols = ["Step", "From", "To", f"Td A [{unit}]", f"Td B [{unit}]", f"B − A [{unit}]", f"Allowed ± [{unit}]",
+            "B − A, % of allowed", "Matched", "Order", "chart: % (clipped)", "chart: +allowed", "chart: −allowed"]
+    _header(ws, cols, [8, 22, 22] + [X.col_width] * 4 + [12, 9, 10, 10, 10, 10], row=top)
+    clip = X.chart_clip_pct
+    for x in cmp.steps:
+        pct = None if x.delta is None else (100.0 * x.delta / x.limit if x.limit else (0.0 if x.delta == 0 else math.inf))
+        ws.append([f"Td{x.k}", f"D{x.i} {x.name_i}" if x.i is not None else x.name_i, f"D{x.j} {x.name_j}",
+                   _num(x.td_a, sc, res), _num(x.td_b, sc, res), _num(x.delta, sc, res), _num(x.limit, sc, res),
+                   None if pct is None or not math.isfinite(pct) else round(pct, 1),
+                   "yes" if x.matched else "NO", "swapped" if x.swapped else ("not in B" if x.td_b is None else "same"),
+                   None if pct is None else max(-clip, min(clip, pct)), 100, -100])
+        row = ws.max_row
+        for c in range(4, 8):
+            ws.cell(row=row, column=c).number_format = "0.0########"
+        if not x.matched:
+            for c in (1, 2, 3, 9, 10):
+                ws.cell(row=row, column=c).fill = _MISS_FILL
+    last = ws.max_row
+    for c in range(11, 14):                                   # chart helpers: visible, but grey
+        ws.cell(row=top, column=c).font = Font(bold=True, color="FFFFFF")
+        for r in range(top + 1, last + 1):
+            ws.cell(row=r, column=c).font = Font(color="8A9AA8")
+    if not cmp.steps:
+        return
+    n = len(cmp.steps)
+    cats = Reference(ws, min_col=1, min_row=top + 1, max_row=last)
+
+    # 1. Td per step, A and B side by side (one axis: both are times)
+    ch = _bar_chart("Td per step, A and B", f"Td [{unit}]", horizontal=True)
+    ch.add_data(Reference(ws, min_col=4, max_col=5, min_row=top, max_row=last), titles_from_data=True)
+    ch.set_categories(cats)
+    _fill(ch.series[0], X.chart_a)
+    _fill(ch.series[1], X.chart_b)
+    ch.height, ch.width = max(7, 1.5 + 0.9 * n), 16
+    ws.add_chart(ch, f"O{top}")
+
+    # 2. where it does not match: B − A as % of what is allowed; outside ±100 % = not matched
+    dv = _bar_chart("Td: B − A as % of the allowed difference", "% of allowed (±100 % = the limit)", horizontal=False)
+    dv.add_data(Reference(ws, min_col=11, min_row=top, max_row=last), titles_from_data=True)
+    dv.set_categories(cats)
+    dv.series[0].tx = None
+    _fill(dv.series[0], X.chart_ok)
+    for k, x in enumerate(cmp.steps):
+        if not x.matched:
+            pt = DataPoint(idx=k)
+            pt.graphicalProperties.solidFill = X.chart_bad
+            pt.graphicalProperties.line.solidFill = X.chart_bad
+            dv.series[0].dPt.append(pt)
+    dv.series[0].dLbls = DataLabelList()
+    dv.series[0].dLbls.showVal = True
+    dv.series[0].dLbls.numFmt = '0"%"'
+    lim = LineChart()
+    lim.add_data(Reference(ws, min_col=12, max_col=13, min_row=top, max_row=last), titles_from_data=True)
+    for sr in lim.series:
+        sr.graphicalProperties.line.solidFill = "8A9AA8"
+        sr.graphicalProperties.line.dashStyle = "dash"
+        sr.graphicalProperties.line.width = 12700
+        sr.smooth = False
+    dv.y_axis.scaling.min = -clip
+    dv.y_axis.scaling.max = clip
+    dv.y_axis.majorUnit = 100
+    dv += lim
+    dv.legend = None
+    dv.height, dv.width = 8, max(16, 2.2 * n)
+    ws.add_chart(dv, f"O{top + int(ch.height * 2) + 2}")
 
 
 # ------------------------------------------------------------- comparison
@@ -241,6 +388,7 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
     if cmp.pairs:
         wp.auto_filter.ref = wp.dimensions
 
+    _sequence_sheet_compare(wb, cmp, unit)
     _results_sheet(wb.create_sheet(), C.compare.sheet_a, [cmp.result_a], unit)
     _results_sheet(wb.create_sheet(), C.compare.sheet_b, [cmp.result_b], unit)
 

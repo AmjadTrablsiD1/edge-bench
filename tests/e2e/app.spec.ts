@@ -2,6 +2,7 @@
 // a setting, inspect a channel.  Runs once per theme (playwright.config.ts).
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import constants from "../../shared/constants.json" with { type: "json" };
@@ -625,6 +626,60 @@ test("compare: B with its own reference, the verdict and the channel pairs", asy
   await page.locator("[data-test=ref-b-same] button", { hasText: "Same as A" }).click();
   await page.locator("[data-test=compare-view] button", { hasText: "Δt from the reference" }).click();
   await expect(page.locator("[data-test=cmp-match-5]")).toContainText("✓ ±");
+});
+
+test("compare: the sequence -- events by delay, Td between each two, where it breaks", async ({ page }, info) => {
+  // test-data case 09: in B, RESET_N is released after PLL_LOCK instead of before it
+  const T = path.resolve(HERE, "..", "..", "test-data", "compare", "09_order_swapped");
+  test.skip(!fs.existsSync(T), "run scripts/make_test_data.py first");
+  await openTwo(page, path.join(T, "A_board.sal"), path.join(T, "B_reset_after_pll.sal"), /100 MS\/s/);
+  await page.locator("[data-test=ref-channel]").selectOption({ label: "D4 · PWR_GOOD" });
+  await expect(page.locator("[data-test=compare-outcome]")).toHaveText("NOT MATCHED");
+  await page.locator("[data-test=compare-view] button", { hasText: "Sequence" }).click();
+  const seq = page.locator("[data-test=sequence]");
+  await expect(page.locator("[data-test=compare-view] button", { hasText: "Sequence" })).toHaveText("Sequence 4/6");
+  // the chain, in A's order
+  await expect(seq.locator(".seq-event")).toHaveText(["PWR_GOOD", "PWM_FAN", "RESET_N", "PLL_LOCK", "SPI_CLK", "SPI_MOSI", "UART_TX"]);
+  await expect(page.locator("[data-test=seq-step-2]")).toHaveClass(/bad/);
+  await expect(page.locator("[data-test=seq-step-3]")).toHaveClass(/bad/);
+  await expect(page.locator("[data-test=seq-step-4]")).toHaveClass(/ok/);
+  await expect(page.locator("[data-test=seq-order-b]")).toContainText("— PLL_LOCK before RESET_N");
+  await expect(page.locator("[data-test=seq-order-b]")).toContainText("Order in B: PWR_GOOD → PWM_FAN → PLL_LOCK → RESET_N");
+  // the steps: Td3 went from +8.75 ms to -500 µs
+  const td3 = page.locator("[data-test=seq-row-3]");
+  await expect(td3).toContainText("✗ Td3");
+  await expect(td3).toContainText("D5 RESET_N → D6 PLL_LOCK (order swapped)");
+  await expect(td3).toContainText("-500 µs");
+  await expect(td3.locator("svg.gauge")).toHaveAttribute("aria-label", /Td3: B − A -9\.25 ms, allowed ±/);
+  await expect(td3.locator("svg.gauge path.gauge-dot.bad")).toHaveCount(1);         // off the scale: an arrow
+  await expect(page.locator("[data-test=seq-row-1] svg.gauge circle.gauge-dot.ok")).toHaveCount(1);
+  await page.locator("[data-test=seq-step-3]").click();
+  await expect(page.locator("[data-test=step-detail]")).toContainText("8.75 ms");
+  await expect(page.locator("[data-test=compare-evidence]")).toContainText("In B, PLL_LOCK came before RESET_N.");
+  await page.locator("[data-test=seq-step-3]").click();                              // again: back to the summary
+  // the lanes in the order of the sequence
+  await expect(page.locator("[data-test=compare-viewport]")).toHaveAttribute("data-lanes", "0,1,2,3,4,5,6,7");
+  await page.locator("[data-test=lane-order] button[title^='Lanes in the order']").click();
+  await expect(page.locator("[data-test=lane-order] button[title^='Lanes in the order']")).toHaveAttribute("aria-checked", "true");
+  // PWR_GOOD, PWM_FAN, RESET_N, PLL_LOCK, SPI_CLK, SPI_MOSI, UART_TX -- then FAULT, which never toggles
+  await expect(page.locator("[data-test=compare-viewport]")).toHaveAttribute("data-lanes", "4,3,5,6,0,1,2,7");
+  await expect(page.locator("[data-test=compare-outcome-detail]")).toContainText("Sequence: 2 of 6 steps differ");
+  await page.screenshot({ path: `${SHOTS}/${info.project.name}-21-sequence.png` });
+  await axe(page);
+});
+
+test("measure: the sequence place and Td of every channel", async ({ page }) => {
+  await openCapture(page, POWER);
+  await page.locator("[data-test=ref-channel]").selectOption({ label: "D0 · PWR_GOOD" });
+  // PWR_GOOD (ref) -> RESET_N +2 ms -> CLK_EN +150 µs -> PLL_LOCK +38.4 µs ...
+  await expect(page.locator("[data-test=seq-0]")).toHaveText("1");
+  await expect(page.locator("[data-test=td-0]")).toHaveText("—");
+  await expect(page.locator("[data-test=seq-1]")).toHaveText("2");
+  await expect(page.locator("[data-test=td-1]")).toHaveText("2 ms");
+  await expect(page.locator("[data-test=seq-3]")).toHaveText("4");
+  await expect(page.locator("[data-test=td-3]")).toHaveText("38.4 µs");
+  await page.locator("[data-test=results] th", { hasText: "#" }).click();
+  await expect(page.locator("[data-test=results] tbody tr").first()).toHaveAttribute("data-test", "row-0");
 });
 
 test("compare: the Excel workbook carries B's own reference and the verdict", async ({ page }) => {

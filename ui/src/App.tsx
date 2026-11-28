@@ -59,6 +59,7 @@ export default function App() {
   const [cmp, setCmp] = useState<Comparison | null>(null);
   const [cmpError, setCmpError] = useState<string | null>(null);
   const [cview, setCview] = useState<View>({ t0: -1e-4, t1: 1e-3 });
+  const [laneOrder, setLaneOrder] = useState<"channel" | "sequence">("channel");
   const toastId = useRef(0);
   const measureReq = useRef(0);
   const compareReq = useRef(0);
@@ -487,6 +488,11 @@ export default function App() {
               </label>
               <div className="toolbar-spacer" />
               {cmp && (
+                <Segmented label="Lane order" value={laneOrder} testId="lane-order" onChange={setLaneOrder}
+                  options={[{ value: "channel", label: "D0…", title: "Lanes by channel number" },
+                            { value: "sequence", label: "1→n", title: "Lanes in the order the events happened in A (the sequence)" }]} />
+              )}
+              {cmp && (
                 <span className={`outcome-pill ${cmp.outcome.matched ? "ok" : "bad"}`} data-test="compare-outcome"
                   title={cmp.outcome.reasons.join("\n") || "Every channel and every pair matches"}>
                   {cmp.outcome.headline}{cmp.activity ? "" : " (so far)"}</span>
@@ -505,7 +511,7 @@ export default function App() {
             </div>
             {fileA && fileB && capA && capB ? (
               <CompareWave aId={fileA.id} bId={fileB.id} capA={capA} capB={capB} cmp={cmp} busy={!cmp && !cmpError} view={cview} setView={setCview}
-                selected={selectedCh} onSelect={setSelectedCh} theme={theme}
+                selected={selectedCh} onSelect={setSelectedCh} theme={theme} laneOrder={laneOrder}
                 onCursor={(t) => setCursors([
                   [fileA.path, (cmp?.reference_a?.time ?? capA.begin) + t, capA.resolution_s],
                   [fileB.path, (cmp?.reference_b?.time ?? capB.begin) + t, capB.resolution_s]], cview)} />

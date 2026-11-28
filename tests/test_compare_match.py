@@ -142,6 +142,28 @@ def oracle(samples_a, samples_b, ref_a: dict, ref_b: dict, target: str, tol: Tol
     return ra, rb, per, pairs
 
 
+def oracle_sequence(ra, per, tol):
+    """A's events sorted by Δt (the reference channel first among equals, then channel order), and every step.
+
+    Returns [(from, to, td_a, td_b or None, matched or AMBIGUOUS, swapped)], from = None for a cursor.
+    """
+    if ra is None:
+        return []
+    found = sorted((i for i, (_m, a, _b) in per.items() if a is not None),
+                   key=lambda i: (per[i][1][0], i != ra[1], i))
+    chain = ([None] if ra[1] is None else []) + found
+    out = []
+    for x, y in zip(chain, chain[1:]):
+        ax = 0 if x is None else per[x][1][0]
+        td_a = per[y][1][0] - ax
+        bx = 0 if x is None else (per[x][2][0] if per[x][2] is not None else None)
+        by = per[y][2][0] if per[y][2] is not None else None
+        td_b = None if bx is None or by is None else by - bx
+        m = False if td_b is None else decide(td_b - td_a, td_a, tol)
+        out.append((x, y, td_a, td_b, AMBIGUOUS if m is None else m, td_b is not None and td_b < 0))
+    return out
+
+
 # ------------------------------------------------------- the random check
 
 def settings_of(ref: dict, target: str, excluded=()) -> Settings:
@@ -229,6 +251,18 @@ def test_compare_agrees_with_the_sample_by_sample_oracle(seed):
             assert p.matched == m, key
         assert round(p.delta * RATE) == db - da
 
+    # the sequence: A's order, every step against B
+    want = oracle_sequence(ra, per, tol) if rb is not None or ra is None else oracle_sequence(ra, per, tol)
+    got_steps = [(st.i, st.j, round(st.td_a * RATE), None if st.td_b is None else round(st.td_b * RATE), st.matched, st.swapped)
+                 for st in c.steps]
+    assert [g[:4] for g in got_steps] == [w[:4] for w in want]
+    for g, w in zip(got_steps, want):
+        if w[4] != AMBIGUOUS:
+            assert g[4] == w[4], (g, w)
+        assert g[5] == w[5], (g, w)
+    if c.outcome["matched"]:
+        assert all(st.matched for st in c.steps)
+
     # the counts, and the verdict as far as timing decides it
     o = c.outcome
     if any(v[0] == AMBIGUOUS for v in per.values()) or any(v[2] == AMBIGUOUS for v in pairs.values()):
@@ -268,9 +302,10 @@ BOARD = {                                     # a power-up sequence, edges in sa
 NAMES = {0: "PWR_GOOD", 1: "RESET_N", 2: "CLK_EN", 3: "PLL_LOCK", 4: "SPI_CS_N"}
 
 
-def board(shift: dict[int, int] | None = None, offset: int = 0, names=NAMES) -> Capture:
+def board(shift: dict[int, int] | None = None, offset: int = 0, names=NAMES, drop=()) -> Capture:
     shift = shift or {}
-    return capture({i: stream(N, [k + offset + shift.get(i, 0) for k in e]) for i, e in BOARD.items()}, names)
+    return capture({i: stream(N, [] if i in drop else [k + offset + shift.get(i, 0) for k in e])
+                    for i, e in BOARD.items()}, names)
 
 
 def test_the_same_board_matches_everywhere():
@@ -331,7 +366,9 @@ def test_one_late_channel_fails_itself_and_exactly_its_pairs():
     o = c.outcome
     assert o["channels"] == {"matched": 4, "compared": 5} and o["pairs"] == {"matched": 6, "compared": 10}
     assert o["reasons"][0] == "Δt from the reference differs on 1 of 5 channels: D3 PLL_LOCK."
-    assert o["reasons"][1] == "Between channels, 4 of 10 pairs differ."
+    assert o["reasons"][1] == "Sequence: 2 of 4 steps differ: Td3 CLK_EN → PLL_LOCK (+80 µs), Td4 PLL_LOCK → SPI_CS_N (-80 µs)."
+    assert o["reasons"][2] == "Between channels, 4 of 10 pairs differ."
+    assert o["steps"] == {"matched": 2, "compared": 4}
 
 
 @pytest.mark.parametrize("late, matched", [(2, True), (3, False)])
@@ -586,3 +623,107 @@ def test_the_reference_channels_own_pulse_is_compared():
     ref_row = next(r for r in c.rows if r.index == 3)
     assert ref_row.a.status == "reference" and ref_row.a.first_pulse == pytest.approx(300e-6)
     assert [x.metric for x in ref_row.reasons] == ["first_pulse"] and not c.outcome["matched"]
+
+
+
+# ------------------------------------------------------------ the sequence
+
+def test_the_sequence_is_sorted_by_delay_and_each_step_is_the_time_to_the_next_event():
+    """AC detect (the reference), then uC high, then amp reset: Td1 = uC - AC, Td2 = amp - uC."""
+    from app.sequence import steps
+    from app.measure import run
+    names = {0: "AMP_RESET", 1: "AC_DETECT", 2: "UC_HIGH"}
+    a = capture({0: stream(N, [4000]), 1: stream(N, [1000]), 2: stream(N, [2200])}, names)
+    st = steps(run(a, Settings(ref_channel=1)))
+    assert [(x.name_i, x.name_j, round(x.td * RATE)) for x in st] == [("AC_DETECT", "UC_HIGH", 1200), ("UC_HIGH", "AMP_RESET", 1800)]
+    b = capture({0: stream(N, [4300]), 1: stream(N, [1000]), 2: stream(N, [2200])}, names)    # amp reset 300 µs later
+    c = compare(a, b, Settings(ref_channel=1), Tolerance(time_abs_s=10e-6, time_rel=0.05))
+    assert [(x.k, x.name_i, x.name_j, round(x.td_a * RATE), round(x.td_b * RATE), x.matched) for x in c.steps] == [
+        (1, "AC_DETECT", "UC_HIGH", 1200, 1200, True), (2, "UC_HIGH", "AMP_RESET", 1800, 2100, False)]
+    assert c.outcome["steps"] == {"matched": 1, "compared": 2}
+    assert "Sequence: 1 of 2 steps differ: Td2 UC_HIGH → AMP_RESET (+300 µs)." in c.outcome["reasons"]
+    assert c.sequence["order_a"] == [1, 2, 0] and c.sequence["order_b"] == [1, 2, 0] and c.sequence["swapped"] == []
+
+
+def test_a_swapped_order_is_found_and_named():
+    """In B the amp resets before the uC is up."""
+    names = {0: "AC_DETECT", 1: "UC_HIGH", 2: "AMP_RESET"}
+    a = capture({0: stream(N, [1000]), 1: stream(N, [2200]), 2: stream(N, [4000])}, names)
+    b = capture({0: stream(N, [1000]), 1: stream(N, [4100]), 2: stream(N, [2500])}, names)
+    c = compare(a, b, Settings(ref_channel=0))
+    td = {x.k: x for x in c.steps}
+    assert td[2].swapped and round(td[2].td_b * RATE) == -1600 and not td[2].matched
+    assert c.sequence["order_b"] == [0, 2, 1] and c.sequence["swapped"] == [[1, 2]]
+    assert any("Td2 UC_HIGH → AMP_RESET (-3.4 ms, order swapped)" in r for r in c.outcome["reasons"])
+
+
+def test_a_swap_inside_tolerance_is_a_note_not_a_difference():
+    """Two events 1 µs apart that trade places: inside the limit, so said but not held against B."""
+    a = capture({0: stream(N, [1000]), 1: stream(N, [2000]), 2: stream(N, [2001])})
+    b = capture({0: stream(N, [1000]), 1: stream(N, [2001]), 2: stream(N, [2000])})
+    c = compare(a, b, Settings(ref_channel=0))
+    assert c.outcome["matched"] and c.steps[1].swapped and c.steps[1].matched
+    assert any(n.startswith("Order in B differs within tolerance: CH2 before CH1") for n in c.notes)
+
+
+def test_a_cursor_starts_the_sequence_and_a_lost_event_breaks_two_steps():
+    a = board()
+    b = board(drop=(3,))                                            # PLL_LOCK never toggles in B
+    c = compare(a, b, Settings(ref_mode="cursor", cursor_s=950 / RATE), cursor_b_s=950 / RATE)
+    assert c.steps[0].i is None and c.steps[0].name_i == "Cursor" and c.sequence["start"] == "Cursor"
+    assert round(c.steps[0].td_a * RATE) == 50                      # cursor -> PWR_GOOD
+    lost = [x for x in c.steps if x.td_b is None]
+    assert [(x.name_i, x.name_j) for x in lost] == [("CLK_EN", "PLL_LOCK"), ("PLL_LOCK", "SPI_CS_N")]
+    assert not c.outcome["matched"]
+
+
+def test_equal_delays_keep_the_reference_first_then_channel_order():
+    a = capture({3: stream(N, [1000]), 1: stream(N, [1000]), 2: stream(N, [1500]), 0: stream(N, [1500])})
+    c = compare(a, a, Settings(ref_channel=3))
+    assert c.sequence["order_a"] == [3, 1, 0, 2]
+    assert [(x.i, x.j, round(x.td_a * RATE)) for x in c.steps] == [(3, 1, 0), (1, 0, 500), (0, 2, 0)]
+
+
+def test_events_only_in_b_are_listed_apart():
+    a = capture({0: stream(N, [1000]), 1: stream(N, [1200]), 7: stream(N, [])})
+    b = capture({0: stream(N, [1000]), 1: stream(N, [1200]), 7: stream(N, [3000, 3003])})   # a glitch only in B
+    c = compare(a, b, Settings(ref_channel=0))
+    assert c.sequence["extra_b"] == [7] and all(7 not in (x.i, x.j) for x in c.steps)
+
+
+def test_the_sequence_sheet_and_its_charts(tmp_path):
+    from openpyxl import load_workbook
+    c = compare(board(), board({1: 800}), Settings(ref_channel=0))       # RESET_N 800 µs late
+    out = excel.write_comparison(c, tmp_path / "s.xlsx", unit="µs")
+    wb = load_workbook(out)
+    ws = wb[C.excel.sheet_sequence]
+    head = next(r for r in ws.iter_rows(values_only=True) if r and r[0] == "Step")
+    rows = [r for r in ws.iter_rows(values_only=True) if r and isinstance(r[0], str) and r[0].startswith("Td")]
+    assert len(rows) == len(c.steps)
+    bad = [r for r in rows if r[head.index("Matched")] == "NO"]
+    assert [r[head.index("From")] for r in bad] == ["D0 PWR_GOOD", "D1 RESET_N"]   # Td2: CLK_EN now before RESET_N
+    assert rows[0][head.index("B − A [µs]")] == 800
+    assert len(ws._charts) == 2
+    titles = sorted(ch.title.tx.rich.p[0].r[0].t for ch in ws._charts)
+    assert titles == ["Td per step, A and B", "Td: B − A as % of the allowed difference"]
+
+
+def test_one_capture_sequence_ties_and_cursor():
+    from app.sequence import events, steps
+    from app.measure import run
+    a = capture({3: stream(N, [1000]), 1: stream(N, [1000]), 2: stream(N, [1500])}, {1: "B", 2: "C", 3: "REF"})
+    ev = events(run(a, Settings(ref_channel=3)))
+    assert [e.index for e in ev] == [3, 1, 2]                               # the reference first among equals
+    st = steps(run(a, Settings(ref_mode="cursor", cursor_s=900 / RATE)))
+    assert [(x.i, x.name_i, x.j, round(x.td * RATE)) for x in st] == [(None, "Cursor", 1, 100), (1, "B", 3, 0), (3, "REF", 2, 500)]
+
+
+def test_the_failing_steps_are_red_in_the_chart(tmp_path):
+    from openpyxl import load_workbook
+    c = compare(board(), board({1: 800}), Settings(ref_channel=0))
+    wb = load_workbook(excel.write_comparison(c, tmp_path / "r.xlsx"))
+    dev = next(ch for ch in wb[C.excel.sheet_sequence]._charts if "allowed" in ch.title.tx.rich.p[0].r[0].t)
+    bar = dev.series[0] if hasattr(dev, "series") and dev.series else dev._charts[0].series[0]
+    rgb = lambda pt: getattr(pt.graphicalProperties.solidFill.srgbClr, "val", pt.graphicalProperties.solidFill.srgbClr)   # noqa: E731
+    red = sorted(pt.idx for pt in bar.dPt if rgb(pt) == C.excel.chart_bad)
+    assert red == [k for k, x in enumerate(c.steps) if not x.matched] == [0, 1]

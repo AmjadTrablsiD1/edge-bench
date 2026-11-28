@@ -134,10 +134,17 @@ export interface ChannelPair {
   delay_a: number; delay_b: number; delta: number; limit: number; matched: boolean;
 }
 
+/** Td<k>: from event k to event k+1 in A's order (events sorted by Δt), A against B. */
+export interface SeqStep {
+  k: number; i: number | null; j: number; name_i: string; name_j: string;
+  td_a: number; td_b: number | null; delta: number | null; limit: number; matched: boolean; swapped: boolean;
+}
+
 export interface Outcome {
   matched: boolean; headline: "MATCH" | "NOT MATCHED";
   channels: { matched: number; compared: number };
   pairs: { matched: number; compared: number };
+  steps: { matched: number; compared: number };
   other: number; missing: number; reference_shift: number | null;
   reasons: string[];
 }
@@ -166,6 +173,8 @@ export interface Comparison {
   compute_s: number;
   activity: boolean;            // false: only the measured edges are compared so far
   pairs: ChannelPair[];
+  steps: SeqStep[];
+  sequence: { start: string | null; order_a: number[]; order_b: number[]; extra_b: number[]; swapped: [number, number][] };
   outcome: Outcome;
   settings_b: Settings | null;
 }

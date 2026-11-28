@@ -181,6 +181,13 @@
     "ref_fill": "FFF2CC",
     "miss_fill": "FDE2E1",
     "match_fill": "D9F2E6",
+    "sheet_sequence": "Sequence",
+    "chart_a": "0F9384",
+    "chart_b": "6B3FBF",
+    "chart_ok": "1B8A5A",
+    "chart_bad": "B23A1E",
+    "chart_clip_pct": 300,
+    "chart_max_captures": 6,
     "col_width": 16,
     "name_col_width": 26
   },
