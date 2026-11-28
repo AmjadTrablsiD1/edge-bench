@@ -11,19 +11,19 @@ the header, so Excel can sort, filter and chart it straight away.
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import math
 from pathlib import Path
 
 from openpyxl import Workbook
-from openpyxl.chart import BarChart, LineChart, Reference
-from openpyxl.chart.label import DataLabelList
-from openpyxl.chart.marker import DataPoint
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from app.constants import C
+from app import figures
 from app.measure import Result
-from app.sequence import steps as sequence_steps
+from app.sequence import events as sequence_events
 
 X = C.excel
 _HEAD_FILL = PatternFill("solid", fgColor=X.header_fill)
@@ -39,15 +39,22 @@ def unit_scale(unit: str) -> float:
     raise ValueError(f"unknown time unit {unit!r}")
 
 
-def _header(ws, cols: list[str], widths: list[int] | None = None, row: int = 1) -> None:
-    """The header row (row `row`; anything above it stays visible too)."""
+def _header(ws, cols: list[str], widths: list[int] | None = None) -> int:
+    """Append the header row and style it; returns its row number (anything above it stays visible too).
+
+    The row is read back after appending, never computed: an empty ws.append([])
+    advances the row without making one, so max_row + 1 was off by one -- the
+    formatting landed on a blank row and charts took the header for data.
+    """
     ws.append(cols)
+    row = ws._current_row
     for i, _ in enumerate(cols, 1):
         cell = ws.cell(row=row, column=i)
         cell.fill, cell.font = _HEAD_FILL, _HEAD_FONT
         cell.alignment = Alignment(vertical="center", wrap_text=True)
         ws.column_dimensions[get_column_letter(i)].width = (widths or [])[i - 1] if widths else X.col_width
     ws.freeze_panes = f"A{row + 1}"
+    return row
 
 
 def _num(v: float | None, scale: float, resolution: float | None = None) -> float | None:
@@ -165,145 +172,137 @@ def write(results: list[Result], out: Path, unit: str = C.units.default_export_u
 
 # ---------------------------------------------------------------- sequence
 
-def _fill(chart_series, hex_color: str) -> None:
-    chart_series.graphicalProperties.solidFill = hex_color
-    chart_series.graphicalProperties.line.solidFill = hex_color
-
-
-def _bar_chart(title: str, y_title: str, horizontal: bool) -> BarChart:
-    ch = BarChart()
-    ch.type = "bar" if horizontal else "col"
-    ch.grouping = "clustered"
-    ch.title = title
-    ch.y_axis.title = y_title
-    ch.y_axis.majorGridlines = None
-    ch.legend.position = "b"
-    ch.gapWidth = 60
-    ch.overlap = -10
-    if horizontal:                         # Td1 at the top, as in the table
-        ch.x_axis.scaling.orientation = "maxMin"
-    ch.x_axis.delete = False
-    ch.y_axis.delete = False
-    return ch
-
-
 def _sequence_sheet_measure(wb, results: list[Result], unit: str) -> None:
-    """Per capture: the events in the order they happened, and Td from each to the next (+ a chart)."""
+    """Per capture: the events in the order they happened, Td to the next, and a chart of the steps by name."""
     sc = unit_scale(unit)
     ws = wb.create_sheet(X.sheet_sequence)
-    _header(ws, ["Capture", "Step", "From", "To", f"Td [{unit}]", f"Δt of 'To' from the reference [{unit}]"],
-            [X.name_col_width, 8, 22, 22, X.col_width, 18])
-    charts = 0
+    _header(ws, ["Capture", "Place", "Signal", f"Δt from the reference [{unit}]", f"Td, to the next [{unit}]", "Step"],
+            [X.name_col_width, 7, 22, 18, 16, 34])
+    charts, at = 0, 2.0
     for res in results:
-        st = sequence_steps(res)
-        first = ws.max_row + 1
-        by = {c.index: c for c in res.channels}
-        for x in st:
-            ws.append([Path(res.file).name, f"Td{x.k}", f"D{x.i} {x.name_i}" if x.i is not None else x.name_i,
-                       f"D{x.j} {x.name_j}", _num(x.td, sc, res.resolution_s), _num(by[x.j].dt, sc, res.resolution_s)])
-            for c in (5, 6):
-                ws.cell(row=ws.max_row, column=c).number_format = "0.0########"
-        if st and charts < X.chart_max_captures:
-            ch = _bar_chart(f"Td per step · {Path(res.file).name}", f"Td [{unit}]", horizontal=True)
-            ch.add_data(Reference(ws, min_col=5, min_row=first, max_row=ws.max_row), titles_from_data=False)
-            ch.set_categories(Reference(ws, min_col=2, min_row=first, max_row=ws.max_row))
-            _fill(ch.series[0], X.chart_a)
-            ch.legend = None                                   # one series: the title says what it is
-            ch.height, ch.width = max(6, 1.0 + 0.6 * len(st)), 16
-            ws.add_chart(ch, f"H{2 + charts * (int(ch.height * 2) + 2)}")
+        ev = sequence_events(res)
+        for k, e in enumerate(ev):
+            nxt = ev[k + 1] if k + 1 < len(ev) else None
+            ws.append([Path(res.file).name, k + 1, e.name, _num(e.dt, sc, res.resolution_s),
+                       _num(nxt.dt - e.dt, sc, res.resolution_s) if nxt else None,
+                       f"{e.name} → {nxt.name}" if nxt else None])
+            for c in (4, 5):
+                ws.cell(row=ws._current_row, column=c).number_format = "0.0########"
+        if len(ev) > 1 and charts < X.chart_max_captures:
+            png = figures.sequence_ladder([figures.Item(e.index if e.index is not None else -1, e.name, e.dt) for e in ev],
+                                          None, set(), set(), set(), sc, unit, f"Sequence: {Path(res.file).name}")
+            at += _picture(ws, png, f"H{int(at)}") + 2
             charts += 1
         ws.append([])
-    if ws.max_row > 1:
-        ws.auto_filter.ref = f"A1:F{ws.max_row}"
+
+
+def _picture(ws, png: bytes, anchor: str) -> float:
+    """Place a figure (drawn at 2x) at half size; returns its height in rows, roughly."""
+    img = XLImage(io.BytesIO(png))
+    img.width, img.height = img.width / figures.S, img.height / figures.S
+    ws.add_image(img, anchor)
+    return img.height / 20
 
 
 def _sequence_sheet_compare(wb, cmp, unit: str) -> None:
-    """The steps in A's order, A against B, and two charts: Td per step, and B − A against the tolerance."""
+    """Did the order of events change, and how: a side-by-side ladder, the steps, and two charts with signal names."""
     sc, res = unit_scale(unit), cmp.resolution_s
     ws = wb.create_sheet(X.sheet_sequence, 1)
-    o = cmp.outcome
-    steps_ok = o.get("steps", {"matched": 0, "compared": 0})
-    ws.append([f"Sequence: {steps_ok['matched']} of {steps_ok['compared']} steps match",
-               "Events sorted by their time after the reference in A; Td<k> is the time from event k to event k+1."])
+    rows = {r.index: r for r in cmp.rows}
+    name = {i: (r.name_a or r.name_b or f"D{i}") for i, r in rows.items()}
+    order_a = list(cmp.sequence.get("order_a", []))
+    order_b = list(cmp.sequence.get("order_b", []))
+    common = [i for i in order_a if i in order_b]
+    rank_common_b = {i: k for k, i in enumerate(i for i in order_b if i in common)}
+    moved = {i: rank_common_b[i] != k for k, i in enumerate(common)}   # its place among the events both have
+    changed = any(moved.values())
+    lost, extra = [i for i in order_a if i not in order_b], [i for i in order_b if i not in order_a]
+    steps_ok = cmp.outcome.get("steps", {"matched": 0, "compared": 0})
+
+    head = ("ORDER CHANGED" if changed else "Same order") + f" · {steps_ok['matched']} of {steps_ok['compared']} steps match"
+    ws.append([head])
     ws.cell(row=1, column=1).font = Font(bold=True, size=13)
-    ws.cell(row=1, column=1).fill = PatternFill("solid", fgColor=X.match_fill if steps_ok["matched"] == steps_ok["compared"]
-                                                else X.miss_fill)
-    name = {r.index: (r.name_a or r.name_b) for r in cmp.rows}
-    order_b = " → ".join(f"{name.get(i, i)}" for i in cmp.sequence.get("order_b", []))
-    order_a = " → ".join(f"{name.get(i, i)}" for i in cmp.sequence.get("order_a", []))
-    ws.append(["Order in A", order_a])
-    ws.append(["Order in B", order_b + ("   (differs)" if cmp.sequence.get("swapped") else "")])
-    extra = cmp.sequence.get("extra_b", [])
+    ws.cell(row=1, column=1).fill = PatternFill("solid", fgColor=X.miss_fill if changed or lost or extra else X.match_fill)
+    explain = ["Events in the order they happened after each capture's reference. Td = time to the next event."]
+    if changed:
+        explain.append("Moved (red): " + ", ".join(f"{name[i]} (place {order_a.index(i) + 1} in A, {order_b.index(i) + 1} in B)"
+                                                     for i in common if moved[i]) + ".")
+    if lost:
+        explain.append("Not after the reference in B: " + ", ".join(name[i] for i in lost) + ".")
     if extra:
-        ws.append(["Only in B", ", ".join(f"D{i} {name.get(i, i)}" for i in extra)])
+        explain.append("Only in B: " + ", ".join(name[i] for i in extra) + ".")
+    for line in explain:
+        ws.append([line])
     ws.append([])
-    top = ws.max_row + 1
-    cols = ["Step", "From", "To", f"Td A [{unit}]", f"Td B [{unit}]", f"B − A [{unit}]", f"Allowed ± [{unit}]",
-            "B − A, % of allowed", "Matched", "Order", "chart: % (clipped)", "chart: +allowed", "chart: −allowed"]
-    _header(ws, cols, [8, 22, 22] + [X.col_width] * 4 + [12, 9, 10, 10, 10, 10], row=top)
-    clip = X.chart_clip_pct
+
+    # ---- the ladder, side by side: place k in A | place k in B
+    def dt(i, side):
+        m = getattr(rows[i], side)
+        return None if m is None or m.dt is None else m.dt
+
+    cols = ["Place", "A · baseline", f"Δt A [{unit}]", f"Td A, to next [{unit}]", "↔", "B · new", f"Δt B [{unit}]",
+            f"Td B, to next [{unit}]", "In B vs A"]
+    top = _header(ws, cols, [7, 20, X.col_width, X.col_width, 3, 20, X.col_width, X.col_width, 30])
+    for k in range(max(len(order_a), len(order_b))):
+        ia = order_a[k] if k < len(order_a) else None
+        ib = order_b[k] if k < len(order_b) else None
+        nxt_a = order_a[k + 1] if k + 1 < len(order_a) else None
+        nxt_b = order_b[k + 1] if k + 1 < len(order_b) else None
+        if ib is None:
+            note = None
+        elif ib in extra:
+            note = "only in B"
+        elif ib in moved and moved[ib]:
+            note = f"{name[ib]} moved: place {order_a.index(ib) + 1} → {k + 1}"
+        else:
+            note = "same place" if order_a.index(ib) == k else f"place {order_a.index(ib) + 1} → {k + 1} (others missing)"
+        ws.append([k + 1,
+                   name[ia] if ia is not None else None, _num(dt(ia, "a"), sc, res) if ia is not None else None,
+                   _num(dt(nxt_a, "a") - dt(ia, "a"), sc, res) if nxt_a is not None else None, None,
+                   name[ib] if ib is not None else None, _num(dt(ib, "b"), sc, res) if ib is not None else None,
+                   _num(dt(nxt_b, "b") - dt(ib, "b"), sc, res) if nxt_b is not None else None, note])
+        r = ws._current_row
+        for c in (3, 4, 7, 8):
+            ws.cell(row=r, column=c).number_format = "0.0########"
+        if ia is not None and (ia in lost or moved.get(ia)):
+            ws.cell(row=r, column=2).fill = _MISS_FILL
+        if ib is not None and (ib in extra or moved.get(ib)):
+            for c in (6, 9):
+                ws.cell(row=r, column=c).fill = _MISS_FILL
+    ladder_end = ws._current_row
+    ws.append([])
+
+    # ---- every step in A's order, against B
+    cols = ["Step", "From → to", f"Td A [{unit}]", f"Td B [{unit}]", f"B − A [{unit}]", f"Allowed ± [{unit}]", "Matched", "Order"]
+    _header(ws, cols, None)
     for x in cmp.steps:
-        pct = None if x.delta is None else (100.0 * x.delta / x.limit if x.limit else (0.0 if x.delta == 0 else math.inf))
-        ws.append([f"Td{x.k}", f"D{x.i} {x.name_i}" if x.i is not None else x.name_i, f"D{x.j} {x.name_j}",
-                   _num(x.td_a, sc, res), _num(x.td_b, sc, res), _num(x.delta, sc, res), _num(x.limit, sc, res),
-                   None if pct is None or not math.isfinite(pct) else round(pct, 1),
-                   "yes" if x.matched else "NO", "swapped" if x.swapped else ("not in B" if x.td_b is None else "same"),
-                   None if pct is None else max(-clip, min(clip, pct)), 100, -100])
-        row = ws.max_row
-        for c in range(4, 8):
-            ws.cell(row=row, column=c).number_format = "0.0########"
+        ws.append([f"Td{x.k}", f"{x.name_i} → {x.name_j}", _num(x.td_a, sc, res), _num(x.td_b, sc, res),
+                   _num(x.delta, sc, res), _num(x.limit, sc, res), "yes" if x.matched else "NO",
+                   "swapped" if x.swapped else ("not in B" if x.td_b is None else "same")])
+        r = ws._current_row
+        for c in range(3, 7):
+            ws.cell(row=r, column=c).number_format = "0.0########"
         if not x.matched:
-            for c in (1, 2, 3, 9, 10):
-                ws.cell(row=row, column=c).fill = _MISS_FILL
-    last = ws.max_row
-    for c in range(11, 14):                                   # chart helpers: visible, but grey
-        ws.cell(row=top, column=c).font = Font(bold=True, color="FFFFFF")
-        for r in range(top + 1, last + 1):
-            ws.cell(row=r, column=c).font = Font(color="8A9AA8")
-    if not cmp.steps:
+            for c in (1, 2, 7, 8):
+                ws.cell(row=r, column=c).fill = _MISS_FILL
+    for c, w in zip("ABCDEFGHI", [7, 20, X.col_width, X.col_width, 3, 20, X.col_width, X.col_width, 30]):
+        ws.column_dimensions[c].width = max(ws.column_dimensions[c].width or 0, w)
+    ws.column_dimensions["B"].width = 30
+    ws.freeze_panes = None
+
+    # ---- the two figures beside the tables: the order (ladder), and when each signal fired (A vs B)
+    signals = order_a + extra
+    if not signals:
         return
-    n = len(cmp.steps)
-    cats = Reference(ws, min_col=1, min_row=top + 1, max_row=last)
-
-    # 1. Td per step, A and B side by side (one axis: both are times)
-    ch = _bar_chart("Td per step, A and B", f"Td [{unit}]", horizontal=True)
-    ch.add_data(Reference(ws, min_col=4, max_col=5, min_row=top, max_row=last), titles_from_data=True)
-    ch.set_categories(cats)
-    _fill(ch.series[0], X.chart_a)
-    _fill(ch.series[1], X.chart_b)
-    ch.height, ch.width = max(7, 1.5 + 0.9 * n), 16
-    ws.add_chart(ch, f"O{top}")
-
-    # 2. where it does not match: B − A as % of what is allowed; outside ±100 % = not matched
-    dv = _bar_chart("Td: B − A as % of the allowed difference", "% of allowed (±100 % = the limit)", horizontal=False)
-    dv.add_data(Reference(ws, min_col=11, min_row=top, max_row=last), titles_from_data=True)
-    dv.set_categories(cats)
-    dv.series[0].tx = None
-    _fill(dv.series[0], X.chart_ok)
-    for k, x in enumerate(cmp.steps):
-        if not x.matched:
-            pt = DataPoint(idx=k)
-            pt.graphicalProperties.solidFill = X.chart_bad
-            pt.graphicalProperties.line.solidFill = X.chart_bad
-            dv.series[0].dPt.append(pt)
-    dv.series[0].dLbls = DataLabelList()
-    dv.series[0].dLbls.showVal = True
-    dv.series[0].dLbls.numFmt = '0"%"'
-    lim = LineChart()
-    lim.add_data(Reference(ws, min_col=12, max_col=13, min_row=top, max_row=last), titles_from_data=True)
-    for sr in lim.series:
-        sr.graphicalProperties.line.solidFill = "8A9AA8"
-        sr.graphicalProperties.line.dashStyle = "dash"
-        sr.graphicalProperties.line.width = 12700
-        sr.smooth = False
-    dv.y_axis.scaling.min = -clip
-    dv.y_axis.scaling.max = clip
-    dv.y_axis.majorUnit = 100
-    dv += lim
-    dv.legend = None
-    dv.height, dv.width = 8, max(16, 2.2 * n)
-    ws.add_chart(dv, f"O{top + int(ch.height * 2) + 2}")
-
+    a_items = [figures.Item(i, name[i], dt(i, "a")) for i in order_a]
+    b_items = [figures.Item(i, name[i], dt(i, "b")) for i in order_b]
+    title = f"Sequence: {Path(cmp.file_a).name} (A) vs {Path(cmp.file_b).name} (B)"
+    ladder = figures.sequence_ladder(a_items, b_items, {i for i in common if moved[i]}, set(lost), set(extra),
+                                     sc, unit, title)
+    rows_used = _picture(ws, ladder, "K2")
+    timing = figures.timing_dumbbell([(name[i], dt(i, "a"), dt(i, "b"), rows[i].dt_matched) for i in signals],
+                                     sc, unit, "When each signal fired after the reference")
+    _picture(ws, timing, f"K{int(rows_used) + 5}")
 
 # ------------------------------------------------------------- comparison
 
@@ -331,7 +330,6 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
     for reason in out_["reasons"]:
         ws.append(["", reason])
     ws.append([])
-    top = ws.max_row
     cols = ["Channel A", "Channel B", "Name (A)", "Name (B)", "Verdict",
             f"Δt A [{unit}]", f"Δt B [{unit}]", f"B − A [{unit}]", f"Allowed ± [{unit}]", "Δt matched",
             "Edge A", "Edge B",
@@ -340,7 +338,7 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
             f"Shortest pulse A [{unit}]", f"Shortest pulse B [{unit}]", "Why"]
     widths = [10, 10, 20, 20, 11] + [X.col_width] * 4 + [11, 9, 9, 11, 11] + [X.col_width] * 2 + [9, 9, 11, 11] \
         + [X.col_width] * 2 + [80]
-    _header(ws, cols, widths, row=top + 1)
+    top = _header(ws, cols, widths) - 1
     at = {c: k + 1 for k, c in enumerate(cols)}
     for r in cmp.rows:
         a, b = r.a, r.b
@@ -371,7 +369,7 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
         for c in ("Time high A", "Time high B"):
             ws.cell(row=row, column=at[c]).number_format = "0.0%"
         ws.cell(row=row, column=len(cols)).alignment = Alignment(wrap_text=True, vertical="top")
-    ws.auto_filter.ref = f"A{top + 1}:{ws.cell(row=ws.max_row, column=len(cols)).coordinate}"
+    ws.auto_filter.ref = f"A{top + 1}:{ws.cell(row=ws._current_row, column=len(cols)).coordinate}"
 
     # ---- every two channels: the delay between them, A against B
     wp = wb.create_sheet(C.compare.sheet_pairs)

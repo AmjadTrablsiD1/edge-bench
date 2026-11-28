@@ -6,3 +6,4 @@ numpy==2.5.4
 pandas==3.1.0
 openpyxl==3.1.5
 logic2-automation==1.0.11
+pillow==12.3.0          # the figures in the Excel report (app/figures.py)

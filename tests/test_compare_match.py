@@ -691,21 +691,66 @@ def test_events_only_in_b_are_listed_apart():
     assert c.sequence["extra_b"] == [7] and all(7 not in (x.i, x.j) for x in c.steps)
 
 
-def test_the_sequence_sheet_and_its_charts(tmp_path):
+def test_the_sequence_sheet_shows_the_order_and_how_it_changed(tmp_path):
+    """RESET_N 800 µs late: it now comes after CLK_EN.  The sheet says ORDER CHANGED, names both, shows them side by side."""
     from openpyxl import load_workbook
-    c = compare(board(), board({1: 800}), Settings(ref_channel=0))       # RESET_N 800 µs late
-    out = excel.write_comparison(c, tmp_path / "s.xlsx", unit="µs")
-    wb = load_workbook(out)
+    c = compare(board(), board({1: 800}), Settings(ref_channel=0))
+    wb = load_workbook(excel.write_comparison(c, tmp_path / "s.xlsx", unit="µs"))
     ws = wb[C.excel.sheet_sequence]
-    head = next(r for r in ws.iter_rows(values_only=True) if r and r[0] == "Step")
-    rows = [r for r in ws.iter_rows(values_only=True) if r and isinstance(r[0], str) and r[0].startswith("Td")]
-    assert len(rows) == len(c.steps)
-    bad = [r for r in rows if r[head.index("Matched")] == "NO"]
-    assert [r[head.index("From")] for r in bad] == ["D0 PWR_GOOD", "D1 RESET_N"]   # Td2: CLK_EN now before RESET_N
-    assert rows[0][head.index("B − A [µs]")] == 800
-    assert len(ws._charts) == 2
-    titles = sorted(ch.title.tx.rich.p[0].r[0].t for ch in ws._charts)
-    assert titles == ["Td per step, A and B", "Td: B − A as % of the allowed difference"]
+    assert ws["A1"].value == "ORDER CHANGED · 2 of 4 steps match"
+    assert ws["A3"].value == "Moved (red): RESET_N (place 2 in A, 3 in B), CLK_EN (place 3 in A, 2 in B)."
+    rows = list(ws.iter_rows(values_only=True))
+    top = next(k for k, r in enumerate(rows) if r[0] == "Place")
+    ladder = [r[:9] for r in rows[top + 1:top + 6]]
+    assert [(r[0], r[1], r[5], r[8]) for r in ladder] == [
+        (1, "PWR_GOOD", "PWR_GOOD", "same place"),
+        (2, "RESET_N", "CLK_EN", "CLK_EN moved: place 3 → 2"),
+        (3, "CLK_EN", "RESET_N", "RESET_N moved: place 2 → 3"),
+        (4, "PLL_LOCK", "PLL_LOCK", "same place"),
+        (5, "SPI_CS_N", "SPI_CS_N", "same place")]
+    assert ladder[1][2] == 200 and ladder[1][6] == 350 and ladder[2][6] == 1000          # Δt A / Δt B [µs]
+    assert ladder[0][3] == 200 and ladder[0][7] == 350                                    # Td to the next, A / B
+    steps = next(k for k, r in enumerate(rows) if r[0] == "Step")
+    st = [r[:8] for r in rows[steps + 1:steps + 5]]
+    assert [(r[0], r[1], r[6], r[7]) for r in st] == [
+        ("Td1", "PWR_GOOD → RESET_N", "NO", "same"), ("Td2", "RESET_N → CLK_EN", "NO", "swapped"),
+        ("Td3", "CLK_EN → PLL_LOCK", "yes", "same"), ("Td4", "PLL_LOCK → SPI_CS_N", "yes", "same")]
+    # the two figures beside the tables: the ladder (order) and the timing (A vs B), as pictures
+    assert len(ws._images) == 2 and not ws._charts
+    from PIL import Image
+    import io
+    pics = [Image.open(io.BytesIO(im._data())) for im in ws._images]
+    assert all(p.format == "PNG" and p.width > 1000 for p in pics)
+    ladder = pics[0].convert("RGB")
+    red = tuple(int(C.excel.chart_bad[k:k + 2], 16) for k in (0, 2, 4))
+    reds = sum(1 for px in ladder.get_flattened_data() if px == red)
+    assert reds > 2000                                            # the two crossing lines (and the "moved" words)
+
+
+def test_same_order_says_so():
+    from openpyxl import load_workbook
+    import tempfile
+    c = compare(board(), board({3: 80}), Settings(ref_channel=0))       # later, but still in the same order
+    wb = load_workbook(excel.write_comparison(c, Path(tempfile.mkdtemp()) / "s.xlsx"))
+    assert wb[C.excel.sheet_sequence]["A1"].value.startswith("Same order · 2 of 4 steps match")
+
+
+@pytest.mark.parametrize("which", ["compare", "measure"])
+def test_header_colour_is_only_on_header_rows(which, tmp_path):
+    """The bug in the user's screenshot: a header's colour on a blank row, and charts taking the header for data."""
+    from openpyxl import load_workbook
+    if which == "compare":
+        out = excel.write_comparison(compare(board(), board({1: 800}), Settings(ref_channel=0)), tmp_path / "c.xlsx")
+    else:
+        from app.measure import run
+        out = excel.write([run(board(), Settings(ref_channel=0)), run(board({1: 800}), Settings(ref_channel=0))], tmp_path / "m.xlsx")
+    wb = load_workbook(out)
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            filled = [c for c in row if c.fill is not None and c.fill.fgColor is not None and c.fill.fgColor.rgb
+                      and str(c.fill.fgColor.rgb).endswith(C.excel.header_fill)]
+            for cell in filled:
+                assert cell.value not in (None, ""), f"{ws.title}!{cell.coordinate}: header colour on an empty cell"
 
 
 def test_one_capture_sequence_ties_and_cursor():
@@ -718,12 +763,28 @@ def test_one_capture_sequence_ties_and_cursor():
     assert [(x.i, x.name_i, x.j, round(x.td * RATE)) for x in st] == [(None, "Cursor", 1, 100), (1, "B", 3, 0), (3, "REF", 2, 500)]
 
 
-def test_the_failing_steps_are_red_in_the_chart(tmp_path):
-    from openpyxl import load_workbook
-    c = compare(board(), board({1: 800}), Settings(ref_channel=0))
-    wb = load_workbook(excel.write_comparison(c, tmp_path / "r.xlsx"))
-    dev = next(ch for ch in wb[C.excel.sheet_sequence]._charts if "allowed" in ch.title.tx.rich.p[0].r[0].t)
-    bar = dev.series[0] if hasattr(dev, "series") and dev.series else dev._charts[0].series[0]
-    rgb = lambda pt: getattr(pt.graphicalProperties.solidFill.srgbClr, "val", pt.graphicalProperties.solidFill.srgbClr)   # noqa: E731
-    red = sorted(pt.idx for pt in bar.dPt if rgb(pt) == C.excel.chart_bad)
-    assert red == [k for k, x in enumerate(c.steps) if not x.matched] == [0, 1]
+
+
+
+def test_figures_draw_names_and_never_boxes(monkeypatch):
+    """The figures name every signal; without a font that has −, Δ, µ the text falls back to ASCII."""
+    from app import figures
+    from PIL import Image
+    import io
+    a = [figures.Item(0, "AC_DETECT", 0.0), figures.Item(1, "UC_HIGH", 1.2e-3), figures.Item(2, "AMP_RESET", 3.0e-3)]
+    b = [figures.Item(0, "AC_DETECT", 0.0), figures.Item(2, "AMP_RESET", 1.0e-3), figures.Item(1, "UC_HIGH", 2.0e-3)]
+    png = figures.sequence_ladder(a, b, {1, 2}, set(), set(), 1e-3, "ms", "Sequence")
+    img = Image.open(io.BytesIO(png))
+    assert img.format == "PNG" and img.height > 400
+    assert figures.auto_time(1.07e-6) == "1.07 µs" and figures.auto_time(-9.25e-3, signed=True) == "-9.25 ms"
+    assert figures.auto_time(0.0) == "0 ms" and figures.auto_time(None) == "—"
+    monkeypatch.setattr(figures, "FONTS", ("no-such-font.ttf",))
+    monkeypatch.setattr(figures, "_found", [])
+    figures._font(12)                                              # finds none: Pillow's own font
+    assert figures._found == [None] and figures._t("B − A · Δt 3 µs") == "B - A - dt 3 us"
+    single = Image.open(io.BytesIO(figures.sequence_ladder(a, None, set(), set(), set(), 1e-3, "ms", "One capture")))
+    monkeypatch.setattr(figures, "_found", [])                     # the next test finds the real font again
+    assert single.width < img.width                                # cropped to what it shows
+    dumb = figures.timing_dumbbell([("AC_DETECT", 0.0, 0.0, True), ("UC_HIGH", 1.2e-3, 2.0e-3, False),
+                                    ("AMP_RESET", 3e-3, None, False), ("NEW", None, 1e-3, None)], 1e-3, "ms", "When")
+    assert Image.open(io.BytesIO(dumb)).format == "PNG"

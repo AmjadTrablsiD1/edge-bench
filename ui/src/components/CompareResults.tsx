@@ -121,7 +121,63 @@ function Gauge({ x, res }: { x: SeqStep; res: number | null }) {
   );
 }
 
-/** The events in A's order with the step between each two, then every step as a row with its gauge. */
+/** A's events top to bottom on the left, B's on the right, each signal joined to itself.
+ *  Straight grey lines: the same order.  Red lines that cross: those signals swapped places.
+ *  Under each name its time after the reference; between rows, the time to the next event. */
+function SequenceLadder({ cmp }: { cmp: Comparison }) {
+  const res = cmp.resolution_s;
+  const rows = new Map(cmp.rows.map((r) => [rowId(r), r]));
+  const name = (i: number) => rows.get(i)?.name_a ?? rows.get(i)?.name_b ?? `D${i}`;
+  const { order_a: A, order_b: B } = cmp.sequence;
+  const common = A.filter((i) => B.includes(i));
+  const placeB = new Map(B.filter((i) => common.includes(i)).map((i, k) => [i, k]));
+  const moved = new Set(common.filter((i, k) => placeB.get(i) !== k));
+  const lost = new Set(A.filter((i) => !B.includes(i)));
+  const extra = new Set(B.filter((i) => !A.includes(i)));
+  const dt = (i: number, side: "a" | "b") => rows.get(i)?.[side]?.dt ?? null;
+  const n = Math.max(A.length, B.length);
+  const W = 560, ROW = 40, TOP = 26, xa = 236, xb = 324;
+  const y = (k: number) => TOP + k * ROW + 12;
+  const H = TOP + n * ROW + 4;
+  const label = (side: "a" | "b", i: number, k: number) => {
+    const note = moved.has(i) ? "moved" : side === "a" && lost.has(i) ? "not in B" : side === "b" && extra.has(i) ? "only in B" : "";
+    const x = side === "a" ? xa - 12 : xb + 12, anchor = side === "a" ? "end" : "start";
+    return (
+      <g key={`${side}${i}`} data-test={`ladder-${side}-${k + 1}`} className={note ? "flag" : ""}>
+        <text x={x} y={y(k) - 1} textAnchor={anchor} className="lad-name">{k + 1}  {name(i)}{note ? `  · ${note}` : ""}</text>
+        <text x={x} y={y(k) + 13} textAnchor={anchor} className="lad-time">{measuredText(dt(i, side), res)}</text>
+      </g>
+    );
+  };
+  const gap = (side: "a" | "b", list: number[], k: number) => {
+    const t0 = dt(list[k], side), t1 = dt(list[k + 1], side);
+    if (t0 === null || t1 === null) return null;
+    const x = side === "a" ? 4 : W - 4;
+    return <text key={`g${side}${k}`} x={x} y={(y(k) + y(k + 1)) / 2 + 4} textAnchor={side === "a" ? "start" : "end"}
+      className="lad-gap">+{measuredText(t1 - t0, res)}</text>;
+  };
+  return (
+    <svg className="ladder" viewBox={`0 0 ${W} ${H}`} width="100%" style={{ maxWidth: W }} role="img" data-test="ladder"
+      aria-label={moved.size ? `Order changed: ${[...moved].map(name).join(", ")} moved` : "Same order in A and B"}>
+      <text x={xa} y={12} textAnchor="end" className="lad-head">A · baseline</text>
+      <text x={xb} y={12} className="lad-head">B · new</text>
+      {[false, true].map((red) => A.filter((i) => B.includes(i) && moved.has(i) === red).map((i) => (
+        <line key={`l${i}`} x1={xa} y1={y(A.indexOf(i))} x2={xb} y2={y(B.indexOf(i))}
+          className={red ? "lad-line moved" : "lad-line"} data-test={red ? `ladder-moved-${i}` : undefined}>
+          <title>{name(i)}: place {A.indexOf(i) + 1} in A, {B.indexOf(i) + 1} in B</title>
+        </line>
+      )))}
+      {A.map((i, k) => <circle key={`da${i}`} cx={xa} cy={y(k)} r={5} className="lad-dot a" />)}
+      {B.map((i, k) => <circle key={`db${i}`} cx={xb} cy={y(k)} r={5} className="lad-dot b" />)}
+      {A.map((i, k) => label("a", i, k))}
+      {B.map((i, k) => label("b", i, k))}
+      {A.slice(0, -1).map((_i, k) => gap("a", A, k))}
+      {B.slice(0, -1).map((_i, k) => gap("b", B, k))}
+    </svg>
+  );
+}
+
+/** The ladder (the order in A and B), then every step as a row with its gauge. */
 function SequenceView(p: { cmp: Comparison; selected: number | null; onSelect: (k: number | null) => void }) {
   const c = p.cmp, res = c.resolution_s;
   const name = new Map(c.rows.map((r) => [rowId(r), r.name_a ?? r.name_b ?? ""]));
@@ -132,22 +188,7 @@ function SequenceView(p: { cmp: Comparison; selected: number | null; onSelect: (
     c.sequence.order_b.filter((i) => c.sequence.order_a.includes(i)).join();
   return (
     <div className="seq" data-test="sequence">
-      <ol className="seq-chain" aria-label="Events in A's order and the step between each two">
-        <li className="seq-event start">{c.steps[0].name_i}</li>
-        {c.steps.map((x) => (
-          <li key={x.k} className="seq-link">
-            <button type="button" className={`seq-step ${x.matched ? "ok" : "bad"} ${p.selected === x.k ? "selected" : ""}`}
-              onClick={() => p.onSelect(p.selected === x.k ? null : x.k)} data-test={`seq-step-${x.k}`}>
-              <span className="seq-k">{x.matched ? "✓" : "✗"} Td{x.k}</span>
-              <span className="sr-only">{x.name_i} to {x.name_j}, {x.matched ? "matched" : "differs"}: A</span>
-              <span className="mono">{measuredText(x.td_a, res)}</span>
-              <span className="sr-only">, B</span>
-              <span className="mono seq-b">{x.td_b === null ? "— in B" : measuredText(x.td_b, res)}</span>
-            </button>
-            <span className="seq-event">{x.name_j}</span>
-          </li>
-        ))}
-      </ol>
+      <SequenceLadder cmp={c} />
       {differs && (
         <p className="seq-note warn-text" data-test="seq-order-b">Order in B: {c.sequence.order_b.map((i) => name.get(i)).join(" → ")}
           {c.sequence.swapped.length ? ` — ${c.sequence.swapped.map(([i, j]) => `${name.get(j)} before ${name.get(i!)}`).join(", ")}` : ""}</p>
@@ -165,7 +206,8 @@ function SequenceView(p: { cmp: Comparison; selected: number | null; onSelect: (
         <tbody>
           {c.steps.map((x) => (
             <tr key={x.k} className={`${p.selected === x.k ? "selected" : ""} ${x.matched ? "" : "v-critical"}`} tabIndex={0}
-              onClick={() => p.onSelect(x.k)} onKeyDown={(e) => { if (e.key === "Enter") p.onSelect(x.k); }} data-test={`seq-row-${x.k}`}>
+              onClick={() => p.onSelect(p.selected === x.k ? null : x.k)}
+              onKeyDown={(e) => { if (e.key === "Enter") p.onSelect(p.selected === x.k ? null : x.k); }} data-test={`seq-row-${x.k}`}>
               <td className="mono">{x.matched ? "✓" : "✗"} Td{x.k}</td>
               <td><Gauge x={x} res={res} /></td>
               <td className={`num-col mono strong ${x.matched ? "" : "bad"}`}>{signed(x.delta, res)}</td>

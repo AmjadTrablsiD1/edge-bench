@@ -113,11 +113,14 @@ Differences of up to 2 sample periods are never flagged, because each edge
 time is only good to ±1 sample. The view shows A (teal) above B (purple) in
 every lane, with any shift shaded. The table lists the riskiest channels first
 with the reason, and **Export Excel** writes a *Comparison* sheet plus both
-captures' results and every setting used. Since 0.9.0 a *Sequence* sheet
-follows, with the steps, the order in A and B, and two Excel charts: Td per
-step for A and B, and B − A as a % of the allowed difference, with the failing
-steps in red and the ±100 % limits drawn. A single capture's workbook gets a
-*Sequence* sheet too (Td per step, with a chart). Since 0.8.0 the workbook starts with
+captures' results and every setting used. A *Sequence* sheet follows (0.10.0):
+**ORDER CHANGED** or **Same order** at the top, which signals moved, A's and B's
+order side by side (place, signal, Δt, Td to the next), every step, and two
+figures. The **ladder** puts A's events on the left and B's on the right, with
+each signal joined to itself: straight grey lines mean the same order, red
+lines that cross mean those signals swapped places. The **timing** figure shows
+when each signal fired in A and in B, with red where it differs. A single
+capture's workbook gets its sequence as a figure too. Since 0.8.0 the workbook starts with
 MATCH / NOT MATCHED and its reasons, adds *Allowed ±* and *Δt matched* per
 channel, a *Channel pairs* sheet, and the reference rule used in A and in B.
 

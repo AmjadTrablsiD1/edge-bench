@@ -4,6 +4,11 @@ What changed in each version, newest first. The app shows these sections as
 "What's new" before an update. Each heading is `## <version> — <date>`, and the
 bullets underneath are written for the people who use Edge Bench.
 
+## 0.10.0 — 2026-11-28
+- The sequence, clearly: a ladder shows A's events on the left and B's on the right, each signal joined to itself. When the order changed, the lines of the signals that swapped cross and turn red. Every event has its name and time; the time to the next event is written between the rows. In the app (Compare → Sequence) and in the Excel report.
+- Excel: the Sequence sheet now says ORDER CHANGED or Same order, lists which signals moved (place in A → place in B), shows A's and B's order side by side, and has two clear figures with signal names (the ladder, and when each signal fired in A and B). The unclear charts of 0.9.0 are gone.
+- Fixed: in the Excel report the header colour sat on an empty row and the charts took the header for data.
+
 ## 0.9.0 — 2026-11-28
 - The sequence: the events sorted by their delay from the reference. Td1 is the time from the first event to the second, Td2 from the second to the third, and so on. The Measure table shows each channel's place (#) and its Td.
 - Compare: a Sequence tab with the chain of events, each step ✓ or ✗ with its time in A and B, and a gauge per step showing where it falls against the allowed difference. A change in the order of events is named.

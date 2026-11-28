@@ -62,6 +62,8 @@ Big captures
   exported through Logic 2; the Coverage tab then says so.
 
 Status
+  0.10.0: the sequence as a ladder (crossing red lines = order changed), in the
+          app and the Excel report.
   0.9.0: the sequence: events sorted by delay, Td between each two, A against
          B, with figures in the app and in Excel.
   0.8.0: Compare: B can have its own reference; MATCH / NOT MATCHED, and the

@@ -638,11 +638,16 @@ test("compare: the sequence -- events by delay, Td between each two, where it br
   await page.locator("[data-test=compare-view] button", { hasText: "Sequence" }).click();
   const seq = page.locator("[data-test=sequence]");
   await expect(page.locator("[data-test=compare-view] button", { hasText: "Sequence" })).toHaveText("Sequence 4/6");
-  // the chain, in A's order
-  await expect(seq.locator(".seq-event")).toHaveText(["PWR_GOOD", "PWM_FAN", "RESET_N", "PLL_LOCK", "SPI_CLK", "SPI_MOSI", "UART_TX"]);
-  await expect(page.locator("[data-test=seq-step-2]")).toHaveClass(/bad/);
-  await expect(page.locator("[data-test=seq-step-3]")).toHaveClass(/bad/);
-  await expect(page.locator("[data-test=seq-step-4]")).toHaveClass(/ok/);
+  // the ladder: A's order on the left, B's on the right; RESET_N and PLL_LOCK swapped places (red lines cross)
+  const ladder = page.locator("[data-test=ladder]");
+  await expect(ladder).toHaveAttribute("aria-label", "Order changed: RESET_N, PLL_LOCK moved");
+  await expect(page.locator("[data-test=ladder-a-3] .lad-name")).toHaveText("3  RESET_N  · moved");
+  await expect(page.locator("[data-test=ladder-b-3] .lad-name")).toHaveText("3  PLL_LOCK  · moved");
+  await expect(page.locator("[data-test=ladder-b-4] .lad-name")).toHaveText("4  RESET_N  · moved");
+  await expect(page.locator("[data-test=ladder-b-4] .lad-time")).toHaveText("9.5 ms");
+  await expect(ladder.locator("line.lad-line.moved")).toHaveCount(2);
+  await expect(ladder.locator("line.lad-line:not(.moved)")).toHaveCount(5);
+  await expect(seq).toContainText("+8.75 ms");                                      // A: RESET_N -> PLL_LOCK
   await expect(page.locator("[data-test=seq-order-b]")).toContainText("— PLL_LOCK before RESET_N");
   await expect(page.locator("[data-test=seq-order-b]")).toContainText("Order in B: PWR_GOOD → PWM_FAN → PLL_LOCK → RESET_N");
   // the steps: Td3 went from +8.75 ms to -500 µs
@@ -653,10 +658,10 @@ test("compare: the sequence -- events by delay, Td between each two, where it br
   await expect(td3.locator("svg.gauge")).toHaveAttribute("aria-label", /Td3: B − A -9\.25 ms, allowed ±/);
   await expect(td3.locator("svg.gauge path.gauge-dot.bad")).toHaveCount(1);         // off the scale: an arrow
   await expect(page.locator("[data-test=seq-row-1] svg.gauge circle.gauge-dot.ok")).toHaveCount(1);
-  await page.locator("[data-test=seq-step-3]").click();
+  await page.locator("[data-test=seq-row-3]").click();
   await expect(page.locator("[data-test=step-detail]")).toContainText("8.75 ms");
   await expect(page.locator("[data-test=compare-evidence]")).toContainText("In B, PLL_LOCK came before RESET_N.");
-  await page.locator("[data-test=seq-step-3]").click();                              // again: back to the summary
+  await page.locator("[data-test=seq-row-3]").click();                                // again: back to the summary
   // the lanes in the order of the sequence
   await expect(page.locator("[data-test=compare-viewport]")).toHaveAttribute("data-lanes", "0,1,2,3,4,5,6,7");
   await page.locator("[data-test=lane-order] button[title^='Lanes in the order']").click();

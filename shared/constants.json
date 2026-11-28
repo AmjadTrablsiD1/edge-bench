@@ -186,6 +186,7 @@
     "chart_b": "6B3FBF",
     "chart_ok": "1B8A5A",
     "chart_bad": "B23A1E",
+    "chart_same": "8A9AA8",
     "chart_clip_pct": 300,
     "chart_max_captures": 6,
     "col_width": 16,
