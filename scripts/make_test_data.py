@@ -248,12 +248,13 @@ def place(src, dest: Path) -> None:
         write_board(dest, src)
 
 
-def what_edge_bench_says(case: dict, a: Path, b: Path) -> dict:
-    from app import compare, readers
+def what_edge_bench_says(case: dict, a: Path, b: Path, report: Path) -> dict:
+    from app import compare, excel, readers
     from app.measure import Settings
     ca, cb = readers.load(a), readers.load(b)
     s = Settings(**case["settings"])
     c = compare.compare(ca, cb, s, match=case.get("match", "number"), reference_b=case.get("reference_b"))
+    excel.write_comparison(c, report, unit="ms")          # the Excel report, charts included
     out = {"headline": c.outcome["headline"], "channels": c.outcome["channels"], "pairs": c.outcome["pairs"],
            "steps": c.outcome["steps"],
            "sequence": [f"Td{x.k} {x.name_i} → {x.name_j}: A {x.td_a * 1e3:.6g} ms, B "
@@ -276,7 +277,7 @@ def main() -> int:
     from app.constants import C
     C["paths"]["cache_dir"] = tempfile.mkdtemp(prefix="edge-bench-test-data-")   # not the real cache
     keep_large = out / "large"
-    for sub in ("measure", "compare"):
+    for sub in ("measure", "compare", "reports"):
         shutil.rmtree(out / sub, ignore_errors=True)
     (out / "measure").mkdir(parents=True)
     t = time.time()
@@ -290,7 +291,8 @@ def main() -> int:
         pa, pb = folder / case["a"][0], folder / case["b"][0]
         place(case["a"][1], pa)
         place(case["b"][1], pb)
-        said = what_edge_bench_says(case, pa, pb)
+        (out / "reports").mkdir(exist_ok=True)
+        said = what_edge_bench_says(case, pa, pb, out / "reports" / f"{case['folder']}.xlsx")
         if said["headline"] != case["expect"]:
             print(f"!! {case['folder']}: expected {case['expect']}, Edge Bench says {said['headline']}: {said['reasons']}")
             return 1
@@ -314,7 +316,8 @@ def main() -> int:
     z = out / "edge-bench-test-data.zip"
     z.unlink(missing_ok=True)
     with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
-        for p in sorted([*(out / "measure").rglob("*"), *(out / "compare").rglob("*"), out / "README.md", out / "cases.json"]):
+        for p in sorted([*(out / "measure").rglob("*"), *(out / "compare").rglob("*"), *(out / "reports").rglob("*"),
+                         out / "README.md", out / "cases.json"]):
             if p.is_file():
                 zf.write(p, Path("edge-bench-test-data") / p.relative_to(out))
     size = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
@@ -327,7 +330,9 @@ def readme(results: list[dict], version: str, large: Path) -> str:
         "# Edge Bench test data", "",
         f"Made by `scripts/make_test_data.py` (Edge Bench {version}). Delete the folder and run the script again to get",
         "exactly the same files; `--large` adds the big captures. Not in git, not installed.", "",
-        "`edge-bench-test-data.zip` holds `measure/` and `compare/` with this README: copy it to a Windows PC.", "",
+        "`edge-bench-test-data.zip` holds `measure/`, `compare/` and `reports/` with this README: copy it to a Windows PC.", "",
+        "`reports/` has the Excel report Edge Bench writes for each compare case (settings as below, times in ms): open",
+        "the *Sequence* sheet for the step table and its two charts.", "",
         "## measure/ — one capture at a time", "",
         "Open any of these (Add files…, or paste the path). Pick a reference channel; every other channel gets its Δt.", "",
         "| File | What it is |", "|---|---|",
