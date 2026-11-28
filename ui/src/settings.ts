@@ -2,7 +2,7 @@
 // browser, and its conversion to the server's Settings (seconds, validated).
 import { C } from "./constants";
 import { parseDecimal, unitByLabel } from "./format";
-import type { EdgeKind, MatchBy, Settings, Tolerance } from "./types";
+import type { EdgeKind, MatchBy, ReferenceB, Settings, Tolerance } from "./types";
 import type { Quantity } from "./components/ui";
 
 export interface Form {
@@ -26,6 +26,13 @@ export interface Form {
   span: Quantity;
   matchBy: MatchBy;
   cursors: Record<string, Quantity>;   // cursor reference: per capture (file path), time in capture
+  // Compare: B's reference -- the same as A's (by number or name), or its own
+  refBSame: boolean;
+  refBMode: "manual" | "auto" | "cursor";
+  refBChannel: number | null;          // a channel number in B
+  refBEdge: EdgeKind;
+  refBOccurrence: string;
+  refBSearchFrom: Quantity;
 }
 
 const KEY = `${C.ui.storage_prefix}.form.v2`;
@@ -52,6 +59,12 @@ export const DEFAULT_FORM: Form = {
   span: { text: "", unit: "ms" },
   matchBy: C.compare.default_match as MatchBy,
   cursors: {},
+  refBSame: true,
+  refBMode: "manual",
+  refBChannel: null,
+  refBEdge: C.measure.default_ref_edge as EdgeKind,
+  refBOccurrence: String(C.measure.default_occurrence),
+  refBSearchFrom: { text: "", unit: "ms" },
 };
 
 export function loadForm(): Form {
@@ -66,7 +79,8 @@ export function saveForm(f: Form): void {
   try { localStorage.setItem(KEY, JSON.stringify(f)); } catch { /* storage blocked */ }
 }
 
-export type FormErrors = Partial<Record<"occurrence" | "searchFrom" | "window" | "glitch" | "refChannel" | "cursor" | "cursorB", string>>;
+export type FormErrors = Partial<Record<"occurrence" | "searchFrom" | "window" | "glitch" | "refChannel" | "cursor" | "cursorB"
+  | "refBChannel" | "refBOccurrence" | "refBSearchFrom", string>>;
 
 function seconds(q: Quantity): number | null {
   const v = parseDecimal(q.text);
@@ -118,6 +132,39 @@ export function toSettings(f: Form, cursorPath: string | null = null): { setting
       glitch_s: gl ?? 0,
       excluded: f.excluded,
       cursor_s: f.refMode === "cursor" ? cursor : null,
+    },
+  };
+}
+
+/** Compare: what B is measured from.  Same as A: no reference_b (and B's cursor, if A uses a cursor);
+ *  its own: every reference setting, channel numbers as in B. */
+export function toReferenceB(f: Form, pathB: string | null): {
+  reference_b: ReferenceB | null; cursor_b_s: number | null; errors: FormErrors;
+} {
+  const errors: FormErrors = {};
+  const mode = f.refBSame ? f.refMode : f.refBMode;
+  const cursor = mode === "cursor" ? cursorSeconds(f, pathB) : null;
+  if (Number.isNaN(cursor)) errors.cursorB = "Not a number.";
+  if (f.refBSame) {
+    return { reference_b: null, cursor_b_s: cursor !== null && !Number.isNaN(cursor) ? cursor : null, errors };
+  }
+  if (mode === "cursor" && cursor === null) errors.cursorB = "Place B's cursor (double-click B's waveform in Measure) or type its time.";
+  if (mode === "manual" && f.refBChannel === null) errors.refBChannel = "Choose B's reference channel.";
+  const occ = Number(f.refBOccurrence.trim());
+  if (mode === "manual" && (!Number.isInteger(occ) || occ < 1 || occ > C.measure.max_occurrence))
+    errors.refBOccurrence = "Whole number, 1 or more.";
+  const from = seconds(f.refBSearchFrom);
+  if (Number.isNaN(from)) errors.refBSearchFrom = "Not a number.";
+  if (Object.keys(errors).length) return { reference_b: null, cursor_b_s: null, errors };
+  return {
+    errors, cursor_b_s: null,
+    reference_b: {
+      ref_mode: mode,
+      ref_channel: mode === "manual" ? f.refBChannel : null,
+      ref_edge: f.refBEdge,
+      occurrence: mode === "manual" ? occ : 1,
+      search_from_s: mode === "cursor" ? null : from,
+      cursor_s: mode === "cursor" ? cursor : null,
     },
   };
 }

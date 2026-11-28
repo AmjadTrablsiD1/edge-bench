@@ -4,6 +4,14 @@ What changed in each version, newest first. The app shows these sections as
 "What's new" before an update. Each heading is `## <version> — <date>`, and the
 bullets underneath are written for the people who use Edge Bench.
 
+## 0.8.0 — 2026-11-28
+- Compare: B can have its own reference (another channel, edge, occurrence, start time, first-to-change or a cursor), for when the event starts somewhere else in B.
+- A clear MATCH / NOT MATCHED, with the reasons. Per channel, "Δt match" shows whether its delay from the reference matches, and by how much it may differ.
+- "Between channels": the delay between every two channels, A against B, as a matrix. When only the reference moved and the channels still line up, Compare says so.
+- Fixed: late in long captures, a timing difference of exactly 2 samples could be flagged as a change (rounding); it never is now.
+- Fixed: a channel that is the reference in one capture but not in the other was not compared; a reference channel's own pulse width is compared too.
+- Excel: the verdict and its reasons at the top, "Allowed ±" and "Δt matched" columns, a "Channel pairs" sheet, and B's reference rule. The export now also uses B's cursor.
+
 ## 0.7.0 — 2026-11-18
 - Updates straight from GitHub: Edge Bench checks for a new release when it starts and offers it at the top ("Update X.Y"). One click downloads, checks and installs it; the old version is still put back if anything fails.
 - Every download is checked against the release's checksums before anything is installed. When a version needs other Python packages, the offline package is fetched, so pypi.org is never needed.

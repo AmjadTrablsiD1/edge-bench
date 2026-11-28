@@ -11,7 +11,7 @@ import { Waveform, type View } from "./components/Waveform";
 import { Icon, Segmented } from "./components/ui";
 import { C } from "./constants";
 import { bytes, measuredText, rate, refArrow, timeText } from "./format";
-import { cursorQuantity, cursorSeconds, loadForm, saveForm, toSettings, toTolerance, type Form } from "./settings";
+import { cursorQuantity, cursorSeconds, loadForm, saveForm, toReferenceB, toSettings, toTolerance, type Form } from "./settings";
 import { applyTheme, initialTheme, THEMES, type ThemeName } from "./theme";
 import type { AppStatus, Comparison, FileEntry, Result, UpdateInfo, UpdatePackage } from "./types";
 
@@ -225,8 +225,9 @@ export default function App() {
   // cursor reference: every capture has its own cursor (Compare: A's for the settings, B's beside them)
   const cursorPath = (comparing ? fileA?.path : file?.path) ?? null;
   const { settings, errors } = useMemo(() => toSettings(form, cursorPath), [form, cursorPath]);
-  const cursorB = form.refMode === "cursor" ? cursorSeconds(form, fileB?.path) : null;
-  const cursorBError = Number.isNaN(cursorB) ? "Not a number." : undefined;
+  // B's reference: the same as A's, or its own (with B's own cursor when it is a cursor)
+  const refB = useMemo(() => toReferenceB(form, fileB?.path ?? null), [form, fileB?.path]);
+  const refBBad = Object.keys(refB.errors).length > 0;
   const keepView = useRef(false);            // a cursor was just placed: do not re-frame under the mouse
   const setCursors = (times: [string, number, number | null][], shown: View) => {
     const cursors = { ...form.cursors };
@@ -237,17 +238,21 @@ export default function App() {
       cursors[path] = cursorQuantity(snapped, form.cursors[path]?.unit ?? "ms");
     }
     keepView.current = true;
-    setForm({ ...form, refMode: "cursor", cursors });
+    // a cursor placed in B while B has its own reference: that reference becomes B's cursor
+    const ownB = !form.refBSame && times.some(([path]) => path === fileB?.path);
+    setForm({ ...form, refMode: "cursor", cursors, ...(ownB && { refBMode: "cursor" as const }) });
   };
   const settingsKey = JSON.stringify(settings);
   const { tolerance, span_s, errors: tolErrors } = useMemo(() => toTolerance(form), [form]);
-  const cmpKey = JSON.stringify([aId, bId, settings, tolerance, span_s, form.matchBy, !!capA, !!capB, cursorB]);
+  const cmpKey = JSON.stringify([aId, bId, settings, tolerance, span_s, form.matchBy, !!capA, !!capB,
+    refB.cursor_b_s, refB.reference_b, refBBad]);
 
   useEffect(() => {
     const id = ++compareReq.current;
     if (!comparing || !capA || !capB || aId === null || bId === null || !settings || !tolerance) {
       setCmp(null); return;
     }
+    if (refBBad) { setCmp(null); setCmpError("Fix the highlighted settings under Reference in B."); return; }
     setCmp((c) => (c && c.file_a === fileA?.path && c.file_b === fileB?.path ? c : null));
     // Two answers: the measured edges (instant on any capture) and the full one
     // with activity over the span.  The quick one is shown only if the full one
@@ -256,11 +261,11 @@ export default function App() {
     let full = false, show = 0;
     const t = window.setTimeout(() => {
       setCmpError(null);
-      const cb = cursorB !== null && !Number.isNaN(cursorB) ? cursorB : null;
-      api.compare(aId, bId, settings, tolerance, span_s, form.matchBy, false, cb)
+      const cb = refB.cursor_b_s, rb = refB.reference_b;
+      api.compare(aId, bId, settings, tolerance, span_s, form.matchBy, false, cb, rb)
         .then((c) => { show = window.setTimeout(() => { if (id === compareReq.current && !full) setCmp(c); }, C.compare.quick_show_ms); })
         .catch(() => {});
-      api.compare(aId, bId, settings, tolerance, span_s, form.matchBy, true, cb)
+      api.compare(aId, bId, settings, tolerance, span_s, form.matchBy, true, cb, rb)
         .then((c) => { full = true; if (id === compareReq.current) { setCmp(c); setCmpError(null); } })
         .catch((e) => { full = true; if (id === compareReq.current) { setCmp(null); setCmpError(e.message); } });
     }, 150);
@@ -320,7 +325,9 @@ export default function App() {
     try {
       const { paths } = await api.dialog("save", dirname(fileA.path), C.compare.filename);
       if (!paths.length) return;
-      const r = await api.exportCompare(aId, bId, settings, tolerance, span_s, form.matchBy, form.exportUnit, paths[0]);
+      if (refBBad) { toast("error", "Fix the highlighted settings under Reference in B first."); return; }
+      const r = await api.exportCompare(aId, bId, settings, tolerance, span_s, form.matchBy, form.exportUnit, paths[0],
+        refB.cursor_b_s, refB.reference_b);
       toast("ok", `Saved ${basename(r.path)} · comparison of 2 captures`,
         { label: "Show in folder", run: () => { api.reveal(r.path).catch(fail); } });
     } catch (e) { fail(e); } finally { setBusy(false); }
@@ -479,6 +486,11 @@ export default function App() {
                 </select>
               </label>
               <div className="toolbar-spacer" />
+              {cmp && (
+                <span className={`outcome-pill ${cmp.outcome.matched ? "ok" : "bad"}`} data-test="compare-outcome"
+                  title={cmp.outcome.reasons.join("\n") || "Every channel and every pair matches"}>
+                  {cmp.outcome.headline}{cmp.activity ? "" : " (so far)"}</span>
+              )}
               {fileA && fileB && !cmpError && !(cmp && cmp.activity) && (
                 <span className="toolbar-caption" data-test="compare-status" role="status">
                   {!cmp ? "Comparing…" : "Edges compared · still checking activity over the span…"}
@@ -581,10 +593,10 @@ export default function App() {
 
       <Inspector mode={mode} cmp={cmp}
         cursorFields={comparing
-          ? [fileA && { path: fileA.path, label: "Cursor in A", hint: "time in capture A", error: errors.cursor },
-             fileB && { path: fileB.path, label: "Cursor in B", hint: "empty = the same time as A", error: cursorBError }]
-              .filter((x): x is { path: string; label: string; hint: string; error: string | undefined } => !!x)
-          : file ? [{ path: file.path, label: "Cursor at", hint: "time in capture · double-click the waveform", error: errors.cursor }] : []} tolErrors={comparing && setupCapture ? tolErrors : {}} form={form} setForm={setForm} errors={setupCapture ? errors : {}} capture={setupCapture} result={result} status={status}
+          ? (fileA ? [{ path: fileA.path, label: "Cursor in A", hint: "time in capture A", error: errors.cursor }] : [])
+          : file ? [{ path: file.path, label: "Cursor at", hint: "time in capture · double-click the waveform", error: errors.cursor }] : []} tolErrors={comparing && setupCapture ? tolErrors : {}} form={form} setForm={setForm}
+        errors={setupCapture ? (comparing ? { ...errors, ...refB.errors } : errors) : {}}
+        refB={comparing && fileB && capB ? { path: fileB.path, chans: capB.channels } : null} capture={setupCapture} result={result} status={status}
         onBrowseLogic2={async () => {
           try {
             const { paths } = await api.dialog("exe");

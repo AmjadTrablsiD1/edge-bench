@@ -124,6 +124,28 @@ export interface CompareRow {
   a: Metrics | null; b: Metrics | null;
   reasons: { metric: string; severity: "changed" | "critical"; text: string }[];
   dt_delta: number | null;
+  dt_limit: number | null;      // the most Δt may move and still match
+  dt_matched: boolean | null;   // null: no edge in either capture
+}
+
+/** Channel i to channel j: the delay between them in A and in B (row ids). */
+export interface ChannelPair {
+  i: number; j: number; name_i: string; name_j: string;
+  delay_a: number; delay_b: number; delta: number; limit: number; matched: boolean;
+}
+
+export interface Outcome {
+  matched: boolean; headline: "MATCH" | "NOT MATCHED";
+  channels: { matched: number; compared: number };
+  pairs: { matched: number; compared: number };
+  other: number; missing: number; reference_shift: number | null;
+  reasons: string[];
+}
+
+/** B's own reference (compare.REF_FIELDS); channel numbers as in B. */
+export interface ReferenceB {
+  ref_mode: "manual" | "auto" | "cursor"; ref_channel: number | null; ref_edge: EdgeKind;
+  occurrence: number; search_from_s: number | null; cursor_s: number | null;
 }
 
 export interface Tolerance {
@@ -143,4 +165,7 @@ export interface Comparison {
   status_labels: Record<string, string>;
   compute_s: number;
   activity: boolean;            // false: only the measured edges are compared so far
+  pairs: ChannelPair[];
+  outcome: Outcome;
+  settings_b: Settings | null;
 }

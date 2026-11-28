@@ -275,6 +275,7 @@ class CompareReq(BaseModel):
     match: str = C.compare.default_match
     activity: bool = True
     cursor_b_s: float | None = None             # cursor reference: B's own cursor
+    reference_b: dict | None = None             # B's own reference (compare.REF_FIELDS); None: like A's
 
 
 def _compare(req: CompareReq) -> compare.Comparison:
@@ -291,7 +292,7 @@ def _compare(req: CompareReq) -> compare.Comparison:
         if req.match not in C.compare.match_modes:
             raise ValueError(f"channel matching must be one of {C.compare.match_modes}")
         return compare.compare(a.capture, b.capture, _settings(req.settings), tol, req.span_s, req.match,
-                               req.activity, req.cursor_b_s)
+                               req.activity, req.cursor_b_s, req.reference_b)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except KeyError as exc:

@@ -15,12 +15,31 @@ capture allows), every channel is described by a few numbers:
                just restate dt)
   min_pulse    shortest pulse inside the span (new glitches show up here)
 
-and A is compared with B channel by channel:
+and A is compared with B channel by channel, and every pair of channels
+with each other:
 
   critical  an edge appeared or vanished, its direction flipped, the level at
             the reference differs, or the channel started / stopped toggling
   changed   a number moved beyond tolerance
   same      nothing beyond tolerance
+
+Each capture has its own reference: by default B's follows A's (the same
+channel -- by number or by name -- the same edge and occurrence), or B gets
+its own (`reference_b`), when the event starts somewhere else in B.
+
+Δt from the reference: channel X fired `dt` after the reference, in A and
+in B; matched when they differ by no more than the delay limit.  The
+reference channel itself has dt = 0, so with different references in A and
+B it is compared like any other channel.
+
+Between channels: for every two channels X, Y with an edge in both
+captures, the delay from X to Y (dt_Y - dt_X) in A and in B, under the same
+limit.  This does not depend on the reference at all: when only the
+reference moved, every Δt from it differs but every pair still matches, and
+the result says so.
+
+MATCH: both references found, every channel same (or left out), every pair
+matched.  Anything else is NOT MATCHED, with the reasons in that order.
 
 A difference counts only if it exceeds "absolute or relative, whichever is
 larger" -- separately for delays (default ±1 µs / ±5 %) and pulse widths
@@ -34,7 +53,7 @@ from dataclasses import asdict, dataclass, field, replace
 from app.capture import Capture, Channel, pulse_stats
 from app.constants import C
 from app.edges import find_edge
-from app.measure import ChannelResult, Result, Settings, run
+from app.measure import ChannelResult, Result, Settings, measure_channel, run
 from app.units import fmt_pct, fmt_time
 
 K = C.compare
@@ -90,6 +109,25 @@ class Row:
     b: Metrics | None
     reasons: list[Reason] = field(default_factory=list)
     dt_delta: float | None = None
+    dt_limit: float | None = None       # the most Δt may move and still match
+    dt_matched: bool | None = None      # None: no edge in either capture, or not compared
+
+
+@dataclass
+class Pair:
+    """Channel i to channel j: when j fired after i, in A and in B (row ids, as Row.index)."""
+    i: int
+    j: int
+    name_i: str
+    name_j: str
+    delay_a: float              # dt_j - dt_i in A
+    delay_b: float
+    delta: float                # delay_b - delay_a
+    limit: float
+    matched: bool
+
+
+REF_FIELDS = ("ref_mode", "ref_channel", "ref_edge", "occurrence", "search_from_s", "cursor_s")
 
 
 @dataclass
@@ -109,6 +147,9 @@ class Comparison:
     result_a: Result
     result_b: Result
     activity: bool = True       # False: edges / time high / shortest pulse were not looked at yet
+    pairs: list[Pair] = field(default_factory=list)
+    outcome: dict = field(default_factory=dict)       # the MATCH / NOT MATCHED verdict, see _outcome
+    settings_b: Settings | None = None                # what B was measured with (its own reference)
 
     def as_dict(self) -> dict:
         d = asdict(self)
@@ -153,7 +194,7 @@ def span_activity(ch: Channel, t0: float, t1: float) -> tuple[int, float | None,
 
 def metrics_for(ch: Channel, r: ChannelResult, t_ref: float, span: float | None, glitch_s: float) -> Metrics:
     m = Metrics(status=r.status, dt=r.dt, edge=r.edge, level_at_ref=r.level_at_ref)
-    if r.status == "ok" and r.time is not None:
+    if r.status in ("ok", "reference") and r.time is not None:
         nxt = find_edge(ch, r.time, "any", glitch_s, inclusive=False)
         m.first_pulse = nxt.time - r.time if nxt else None
     if span is not None and span > 0:
@@ -170,6 +211,18 @@ def _floor(res: float | None) -> float:
 def _time_limit(a: float, tol: Tolerance, res: float | None) -> float:
     """Allowed delay difference: ±abs or ±rel, whichever is larger."""
     return max(tol.time_abs_s, tol.time_rel * abs(a), _floor(res))
+
+
+def _within(d: float, limit: float, res: float | None) -> bool:
+    """|d| <= limit, allowing for float rounding.
+
+    Every edge is on a whole sample, so a real difference is a whole number
+    of samples; but late in a long capture an edge time is ~1e12 samples and
+    subtracting two of them leaves ~1e-4 samples of float error.  Without the
+    slack a 2-sample move there came out as 2.00002 samples and was flagged
+    against the 2-sample floor in about half of all cases.
+    """
+    return abs(d) <= limit + K.match_slack_samples * (res or K.unknown_resolution_s)
 
 
 def _pulse_limit(a: float, tol: Tolerance, res: float | None) -> float:
@@ -190,23 +243,27 @@ def _compare_row(row: Row, tol: Tolerance, res: float | None) -> None:
 
     if a.level_at_ref is not None and b.level_at_ref is not None and a.level_at_ref != b.level_at_ref:
         crit("level_at_ref", f"Level when the reference fired changed: {a.level_at_ref} → {b.level_at_ref}")
+    if found_a != found_b:
+        row.dt_matched = False
     if found_a and not found_b:
         crit("dt", f"Edge disappeared: {a.edge} at {fmt_time(a.dt, res, True)} in A, "
                    f"{C.measure.statuses[b.status].lower()} in B")
     elif found_b and not found_a:
         crit("dt", f"New edge: {b.edge} at {fmt_time(b.dt, res, True)} in B, "
                    f"{C.measure.statuses[a.status].lower()} in A")
-    elif a.status == "ok" and b.status == "ok":
+    elif found_a and found_b:
         if a.edge != b.edge:
             crit("edge", f"Edge direction flipped: {a.edge} → {b.edge}")
         d = b.dt - a.dt
         row.dt_delta = d
-        if abs(d) > _time_limit(a.dt, tol, res):
+        row.dt_limit = _time_limit(a.dt, tol, res)
+        row.dt_matched = _within(d, row.dt_limit, res) and a.edge == b.edge
+        if not _within(d, row.dt_limit, res):
             rel = f" ({fmt_pct(d / a.dt, True)})" if a.dt else ""
             chg("dt", f"Δt moved {fmt_time(d, res, True)}{rel}: {fmt_time(a.dt, res)} → {fmt_time(b.dt, res)}")
         if a.first_pulse is not None and b.first_pulse is not None:
             dp = b.first_pulse - a.first_pulse
-            if abs(dp) > _pulse_limit(a.first_pulse, tol, res):
+            if not _within(dp, _pulse_limit(a.first_pulse, tol, res), res):
                 chg("first_pulse", f"First pulse width {fmt_time(a.first_pulse, res)} → {fmt_time(b.first_pulse, res)}")
 
     if a.edges is not None and b.edges is not None:
@@ -221,7 +278,7 @@ def _compare_row(row: Row, tol: Tolerance, res: float | None) -> None:
     if toggles and a.duty is not None and b.duty is not None and abs(b.duty - a.duty) > tol.duty_abs:
         chg("duty", f"Time high {fmt_pct(a.duty)} → {fmt_pct(b.duty)} of the span")
     if a.min_pulse is not None and b.min_pulse is not None:
-        if a.min_pulse - b.min_pulse > _pulse_limit(a.min_pulse, tol, res):
+        if a.min_pulse - b.min_pulse > _pulse_limit(a.min_pulse, tol, res) + K.match_slack_samples * (res or K.unknown_resolution_s):
             chg("min_pulse", f"Shorter pulses than baseline: shortest {fmt_time(a.min_pulse, res)} → "
                              f"{fmt_time(b.min_pulse, res)}")
     elif a.min_pulse is None and b.min_pulse is not None and a.edges == 1:
@@ -284,10 +341,27 @@ def pair_channels(cap_a: Capture, cap_b: Capture, match: str) -> tuple[list[tupl
 
 
 def _settings_for_b(s: Settings, pairs: list[tuple[int | None, int | None]],
-                    cursor_b_s: float | None = None) -> tuple[Settings, str | None]:
-    """A's settings, with channel numbers translated to B's (reference, exclusions) and B's own cursor."""
+                    cursor_b_s: float | None = None, reference_b: dict | None = None) -> tuple[Settings, str | None]:
+    """A's settings, with channel numbers translated to B's (reference, exclusions) and B's own cursor.
+
+    `reference_b`: B's own reference (REF_FIELDS, channel numbers as in B);
+    everything else -- edge to find, window, glitch filter -- stays A's.
+    """
     a_to_b = {a: b for a, b in pairs if a is not None}
     sb = replace(s, excluded=[a_to_b[i] for i in s.excluded if a_to_b.get(i) is not None])
+    if reference_b is not None:
+        unknown = set(reference_b) - set(REF_FIELDS)
+        if unknown:
+            raise ValueError(f"B's reference has no setting {sorted(unknown)[0]!r}")
+        # all of B's reference is B's: what it leaves out is the default, never A's value
+        plain = Settings()
+        sb = replace(sb, **{k: reference_b.get(k, getattr(plain, k)) for k in REF_FIELDS})
+        if sb.ref_mode != "manual":
+            sb = replace(sb, ref_channel=None)
+        if sb.ref_mode != "cursor":
+            sb = replace(sb, cursor_s=None)
+        sb.validate()
+        return sb, None
     if s.ref_mode == "cursor" and cursor_b_s is not None:
         sb = replace(sb, cursor_s=cursor_b_s)
     if s.ref_mode != "manual" or s.ref_channel is None:
@@ -298,20 +372,88 @@ def _settings_for_b(s: Settings, pairs: list[tuple[int | None, int | None]],
     return replace(sb, ref_channel=b_ref), None
 
 
+def _pairs(rows: list[Row], tol: Tolerance, res: float | None) -> list[Pair]:
+    """Every two channels with an edge in both captures: the delay between them, A against B."""
+    found = [r for r in rows if r.a is not None and r.b is not None and r.a.dt is not None and r.b.dt is not None
+             and r.a.status in ("ok", "reference") and r.b.status in ("ok", "reference")]
+    out = []
+    for k, x in enumerate(found):
+        for y in found[k + 1:]:
+            da, db = y.a.dt - x.a.dt, y.b.dt - x.b.dt
+            limit = _time_limit(da, tol, res)
+            out.append(Pair(i=x.index, j=y.index, name_i=x.name_a or x.name_b or "", name_j=y.name_a or y.name_b or "",
+                            delay_a=da, delay_b=db, delta=db - da, limit=limit, matched=_within(db - da, limit, res)))
+    return out
+
+
+def _outcome(rows: list[Row], pairs: list[Pair], ra: Result, rb: Result, res: float | None) -> dict:
+    """MATCH or NOT MATCHED, how many channels and pairs matched, and why -- most important first."""
+    def names(rs):
+        shown = [f"D{r.index} {r.name_a or r.name_b}" for r in rs[:K.outcome_names]]
+        return ", ".join(shown) + (f" and {len(rs) - K.outcome_names} more" if len(rs) > K.outcome_names else "")
+
+    compared = [r for r in rows if r.dt_matched is not None]
+    dt_bad = [r for r in compared if not r.dt_matched]
+    moved = [r for r in dt_bad if r.dt_delta is not None]          # an edge in both, at another Δt (or flipped)
+    only_a = [r for r in dt_bad if r.dt_delta is None and r.a.status in ("ok", "reference")]
+    only_b = [r for r in dt_bad if r.dt_delta is None and r.b.status in ("ok", "reference")]
+    pair_bad = [p for p in pairs if not p.matched]
+    missing = [r for r in rows if r.verdict == "missing"]
+    other = [r for r in rows if r.verdict in ("changed", "critical") and r not in dt_bad]
+    reasons: list[str] = []
+    refs = [n for n, r in (("A", ra), ("B", rb)) if r.reference is None]
+    if refs:
+        reasons.append(f"No reference in {' and '.join(refs)}: nothing could be lined up.")
+    if moved:
+        reasons.append(f"Δt from the reference differs on {len(moved)} of {len(compared)} channels: {names(moved)}.")
+    if only_a:
+        reasons.append(f"An edge after the reference in A but not in B: {names(only_a)}.")
+    if only_b:
+        reasons.append(f"An edge after the reference in B but not in A: {names(only_b)}.")
+    if pair_bad:
+        reasons.append(f"Between channels, {len(pair_bad)} of {len(pairs)} pairs differ.")
+    if missing:
+        reasons.append(f"Not in both captures: {names(missing)}.")
+    if other:
+        reasons.append(f"Other checks (pulses, activity, level) differ on {names(other)}.")
+    # Did only the reference move?  Every other channel then moved alike relative to it, and the
+    # pairs among them all match; the only pairs that differ are with the reference channel (when
+    # the reference is a channel at all -- a cursor or another channel in B is not in any pair).
+    ref_ids = {r.index for r in rows if r.a is not None and r.b is not None
+               and "reference" in (r.a.status, r.b.status)}
+    others = [r for r in moved if r.index not in ref_ids]
+    shifted = None
+    if (others and pairs and all(r.a.edge == r.b.edge for r in others)
+            and all(p.i in ref_ids or p.j in ref_ids for p in pair_bad)
+            and any(p.i not in ref_ids and p.j not in ref_ids for p in pairs)):
+        shifted = sorted(r.dt_delta for r in others)[len(others) // 2]
+        reasons.append(f"The other channels moved together by about {fmt_time(shifted, res, True)} relative to "
+                       "the reference, and still line up with each other: the reference itself moved.")
+    matched = not reasons
+    return {"matched": matched,
+            "channels": {"matched": len(compared) - len(dt_bad), "compared": len(compared)},
+            "pairs": {"matched": len(pairs) - len(pair_bad), "compared": len(pairs)},
+            "other": len(other), "missing": len(missing), "reference_shift": shifted,
+            "headline": "MATCH" if matched else "NOT MATCHED", "reasons": reasons}
+
+
 def compare(cap_a: Capture, cap_b: Capture, s: Settings, tol: Tolerance | None = None,
             span_s: float | None = None, match: str = K.default_match, activity: bool = True,
-            cursor_b_s: float | None = None) -> Comparison:
+            cursor_b_s: float | None = None, reference_b: dict | None = None) -> Comparison:
     """`activity=False` compares the measured edges only -- instant on any capture.
     The UI shows that first when the full answer takes a while (the first
     comparison of a very large binary export reads it through once).
 
     Cursor reference: A is measured from `s.cursor_s`, B from `cursor_b_s`
     (each capture has its own timeline); without one, B uses A's time.
+
+    `reference_b`: B's own reference (any of REF_FIELDS; channel numbers as in
+    B).  Without it B's reference follows A's.
     """
     tol = tol or Tolerance()
     pairs, notes = pair_channels(cap_a, cap_b, match)
-    sb, ref_problem = _settings_for_b(s, pairs, cursor_b_s)
-    if s.ref_mode == "cursor" and cursor_b_s is None:
+    sb, ref_problem = _settings_for_b(s, pairs, cursor_b_s, reference_b)
+    if reference_b is None and s.ref_mode == "cursor" and cursor_b_s is None:
         notes.append(f"Capture B has no cursor of its own; A's cursor time ({fmt_time(s.cursor_s)}) is used in B too.")
     ra = run(cap_a, s)
     if ref_problem:
@@ -328,7 +470,7 @@ def compare(cap_a: Capture, cap_b: Capture, s: Settings, tol: Tolerance | None =
     if cap_a.sample_rate and cap_b.sample_rate and cap_a.sample_rate != cap_b.sample_rate:
         notes.append(f"Sample rates differ ({cap_a.sample_rate:.4g} vs {cap_b.sample_rate:.4g} S/s): "
                      f"times compared to the coarser ±{fmt_time(res)}.")
-    if s.ref_mode == "auto" and ra.reference and rb.reference:
+    if reference_b is None and s.ref_mode == "auto" and ra.reference and rb.reference:
         pair_of_ref = dict((a, b) for a, b in pairs if a is not None).get(ra.reference.channel)
         if pair_of_ref != rb.reference.channel:
             notes.append(f"First channel to change differs: {ra.reference.name} in A, "
@@ -362,18 +504,26 @@ def compare(cap_a: Capture, cap_b: Capture, s: Settings, tol: Tolerance | None =
             row.reasons.append(Reason("channel", "changed",
                                       f"No channel with this {what} in {'B' if cb is None else 'A'}"))
             continue
-        if ia in s.excluded and not (ra.reference and ra.reference.channel == ia):
+        is_ref = (ra.reference and ra.reference.channel == ia) or (rb.reference and rb.reference.channel == ib)
+        if ia in s.excluded and not is_ref:
             row.verdict = "excluded"
             continue
+        # kept because it is the reference on one side: measure it on the other side too
+        if ca.status == "excluded":
+            ca = measure_channel(cap_a.channel(ia), ra.reference, s)
+        if cb.status == "excluded":
+            cb = measure_channel(cap_b.channel(ib), rb.reference, sb)
         row.a = metrics_for(cap_a.channel(ia), ca, t_ref_a, span if activity else None, s.glitch_s)
         row.b = metrics_for(cap_b.channel(ib), cb, t_ref_b, span if activity else None, s.glitch_s)
         _compare_row(row, tol, res)
 
     summary = {v: sum(1 for r in rows if r.verdict == v) for v in K.verdicts}
+    links = _pairs(rows, tol, res)
     return Comparison(
         file_a=str(cap_a.path), file_b=str(cap_b.path),
         reference_a=asdict(ra.reference) if ra.reference else None,
         reference_b=asdict(rb.reference) if rb.reference and not ref_problem else None,
         span_s=span, resolution_s=res, tolerance=tol, settings=s, match=match, rows=rows,
         summary=summary, notes=notes + ra.notes + [n for n in rb.notes if n not in ra.notes],
-        result_a=ra, result_b=rb, activity=activity)
+        result_a=ra, result_b=rb, activity=activity, pairs=links,
+        outcome=_outcome(rows, links, ra, rb, res), settings_b=sb)

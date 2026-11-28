@@ -75,13 +75,38 @@ with `Reset_N` on D3 in B (case and extra spaces are ignored), the reference
 follows its name, and the table shows `D1 ↔ D3`. A name found in only one
 capture is listed as "Not in both".
 
+**A reference for each capture.** By default B is aligned on the same
+reference as A (same channel by number or name, same edge and occurrence).
+Under *Reference in B → Its own* B gets its own: another channel, edge,
+occurrence, start time, first-to-change, or a cursor. Use it when the event
+starts somewhere else in B.
+
+**MATCH or NOT MATCHED.** The answer sits in the toolbar and above the summary,
+with its reasons:
+
+- **Δt from the reference:** each channel's delay from its own capture's
+  reference, A against B. The table's *Δt match* column shows ✓ with the
+  allowed ± or ✗.
+- **Between channels:** for every two channels with an edge in both captures,
+  the delay from one to the other, A against B. *Between channels* shows them
+  as a matrix; click a cell for the numbers. This does not depend on the
+  references at all.
+- **The reference moved:** when every channel moved by the same amount but
+  they still line up with each other, the result says the reference itself
+  moved.
+
+MATCH needs both references found, every channel *same* (or left out), and
+every pair matched.
+
 Tolerances are "absolute or relative, whichever is larger", set separately
 for delays (default ±1 µs / ±5 %) and pulse widths (±10 ns / ±10 %).
 Differences of up to 2 sample periods are never flagged, because each edge
 time is only good to ±1 sample. The view shows A (teal) above B (purple) in
 every lane, with any shift shaded. The table lists the riskiest channels first
 with the reason, and **Export Excel** writes a *Comparison* sheet plus both
-captures' results and every setting used.
+captures' results and every setting used. Since 0.8.0 the workbook starts with
+MATCH / NOT MATCHED and its reasons, adds *Allowed ±* and *Δt matched* per
+channel, a *Channel pairs* sheet, and the reference rule used in A and in B.
 
 ![Compare mode](docs/screenshot-compare.png)
 
@@ -146,8 +171,8 @@ along with the Logic 2 it started.
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 cd ui && npm install && npm run build && cd ..
-.venv/bin/python -m pytest -q          # core, API, compare, .sal reader, updater, fast indexing (326)
-npm install && npx playwright test     # real UI, both themes, axe, fold probe (44)
+.venv/bin/python -m pytest -q          # core, API, compare, .sal reader, updater, fast indexing (509)
+npm install && npx playwright test     # real UI, both themes, axe, fold probe (54)
 .venv/bin/python main.py               # run from the repo
 ```
 

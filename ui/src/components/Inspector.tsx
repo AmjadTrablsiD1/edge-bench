@@ -1,11 +1,11 @@
 // Right inspector: the measurement set-up, what was and was not evaluated,
 // and the app's own settings (updates, Logic 2 path, cache).
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { C } from "../constants";
 import { bytes, timeText, refLabel } from "../format";
 import type { FormErrors, Form, ToleranceErrors } from "../settings";
 import type { AppStatus, CaptureSummary, Comparison, EdgeKind, Result, UpdateInfo, UpdatePackage } from "../types";
-import { Field, Icon, Segmented, TimeInput } from "./ui";
+import { Field, Icon, Segmented, TimeInput, type Quantity } from "./ui";
 
 type Tab = "setup" | "coverage" | "app";
 
@@ -22,7 +22,8 @@ interface Props {
   onBrowseLogic2: () => void;
   onResetLogic2: () => void;
   onClearCache: () => void;
-  cursorFields: { path: string; label: string; hint: string; error?: string }[];   // cursor reference: one per capture
+  cursorFields: { path: string; label: string; hint: string; error?: string }[];   // A's cursor (or the capture's)
+  refB: { path: string; chans: { index: number; name: string }[] } | null;          // Compare: capture B
   onSetFast: (on: boolean) => void;
   onInstallFast: () => void;
   fastBusy: boolean;
@@ -46,6 +47,60 @@ const EDGE_OPTS = (any: boolean) => [
   ...(any ? [{ value: "any" as EdgeKind, label: "Either" }] : []),
 ];
 
+type RefMode = Form["refMode"];
+
+/** The reference settings of one capture: mode, channel, edge, occurrence, search start. */
+function RefFields(p: {
+  prefix: string; chans: { index: number; name: string }[];
+  mode: RefMode; channel: number | null; edge: EdgeKind; occurrence: string; searchFrom: Quantity;
+  errors: { channel?: string; occurrence?: string; searchFrom?: string };
+  onChange: (v: Partial<{ mode: RefMode; channel: number | null; edge: EdgeKind; occurrence: string; searchFrom: Quantity }>) => void;
+  children?: ReactNode;
+}) {
+  const id = (s: string) => `${p.prefix}${s}`;
+  return (
+    <>
+      <Field label="Reference is">
+        <Segmented label={p.prefix ? "B's reference mode" : "Reference mode"} value={p.mode} testId={id("ref-mode")}
+          onChange={(v) => p.onChange({ mode: v })}
+          options={[{ value: "manual", label: "Channel", title: "An edge on a channel you choose" },
+                    { value: "auto", label: "First to change", title: "The earliest edge on any included channel" },
+                    { value: "cursor", label: "Cursor", title: "A time you place on the waveform, like a Logic 2 marker" }]} />
+      </Field>
+      {p.children}
+      {p.mode === "manual" && (
+        <Field label="Channel" htmlFor={id("ref-ch")} error={p.errors.channel}>
+          <select id={id("ref-ch")} value={p.channel ?? ""} data-test={id("ref-channel")}
+            onChange={(e) => p.onChange({ channel: e.target.value === "" ? null : Number(e.target.value) })}>
+            {p.channel === null && <option value="">Choose…</option>}
+            {p.chans.map((c) => <option key={c.index} value={c.index}>D{c.index} · {c.name}</option>)}
+          </select>
+        </Field>
+      )}
+      {p.mode !== "cursor" && (
+        <Field label="Edge">
+          <Segmented label={p.prefix ? "B's reference edge" : "Reference edge"} value={p.edge} options={EDGE_OPTS(true)}
+            testId={id("ref-edge")} onChange={(v) => p.onChange({ edge: v })} />
+        </Field>
+      )}
+      {p.mode !== "cursor" && (
+        <div className="field-row">
+          {p.mode === "manual" && (
+            <Field label="Occurrence" htmlFor={id("occ")} error={p.errors.occurrence} hint="1 = first edge">
+              <input id={id("occ")} type="text" inputMode="numeric" value={p.occurrence} data-test={id("occurrence")}
+                onChange={(e) => p.onChange({ occurrence: e.target.value })} />
+            </Field>
+          )}
+          <Field label="Search from" htmlFor={id("from")} error={p.errors.searchFrom} hint="empty = capture start">
+            <TimeInput id={id("from")} value={p.searchFrom} onChange={(q) => p.onChange({ searchFrom: q })} placeholder="start"
+              testId={id("search-from")} />
+          </Field>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function Inspector(p: Props) {
   const [tab, setTab] = useState<Tab>("setup");
   useEffect(() => { if (p.focusApp) setTab("app"); }, [p.focusApp]);
@@ -65,54 +120,59 @@ export function Inspector(p: Props) {
       <div className="inspector-scroll" role="tabpanel">
         {tab === "setup" && (
           <>
-            <section className="well">
-              <h3 className="well-cap">Reference</h3>
-              <Field label="Reference is">
-                <Segmented label="Reference mode" value={f.refMode} testId="ref-mode"
-                  onChange={(v) => set({ refMode: v })}
-                  options={[{ value: "manual", label: "Channel", title: "An edge on a channel you choose" },
-                            { value: "auto", label: "First to change", title: "The earliest edge on any included channel" },
-                            { value: "cursor", label: "Cursor", title: "A time you place on the waveform, like a Logic 2 marker" }]} />
-              </Field>
-              {f.refMode === "cursor" && p.cursorFields.map((c) => (
-                <Field key={c.label} label={c.label} htmlFor={`cur-${c.label}`} error={c.error} hint={c.hint}>
-                  <TimeInput id={`cur-${c.label}`} value={f.cursors[c.path] ?? { text: "", unit: "ms" }} placeholder="not placed"
-                    testId={`cursor-${c.label === "Cursor in B" ? "b" : "a"}`}
-                    onChange={(q) => set({ cursors: { ...f.cursors, [c.path]: q } })} />
+            <section className="well" data-test="ref-a">
+              <h3 className="well-cap">{p.mode === "compare" ? "Reference in A" : "Reference"}</h3>
+              <RefFields prefix="" chans={chans}
+                mode={f.refMode} channel={f.refChannel} edge={f.refEdge} occurrence={f.occurrence} searchFrom={f.searchFrom}
+                errors={{ channel: p.errors.refChannel, occurrence: p.errors.occurrence, searchFrom: p.errors.searchFrom }}
+                onChange={(v) => set({
+                  ...(v.mode !== undefined && { refMode: v.mode }), ...(v.channel !== undefined && { refChannel: v.channel }),
+                  ...(v.edge !== undefined && { refEdge: v.edge }), ...(v.occurrence !== undefined && { occurrence: v.occurrence }),
+                  ...(v.searchFrom !== undefined && { searchFrom: v.searchFrom }) })}>
+                {f.refMode === "cursor" && p.cursorFields.map((c) => (
+                  <Field key={c.label} label={c.label} htmlFor={`cur-${c.label}`} error={c.error} hint={c.hint}>
+                    <TimeInput id={`cur-${c.label}`} value={f.cursors[c.path] ?? { text: "", unit: "ms" }} placeholder="not placed"
+                      testId="cursor-a" onChange={(q) => set({ cursors: { ...f.cursors, [c.path]: q } })} />
+                  </Field>
+                ))}
+                {f.refMode === "cursor" && p.cursorFields.length === 0 && (
+                  <p className="body-text">Open a capture, then double-click its waveform where the measurement starts.</p>
+                )}
+              </RefFields>
+            </section>
+
+            {p.mode === "compare" && p.refB && (
+              <section className="well" data-test="ref-b">
+                <h3 className="well-cap">Reference in B</h3>
+                <Field label="B is aligned on" hint={f.refBSame
+                  ? `The same reference as A: ${f.refMode === "cursor" ? "a cursor of its own" : f.refMode === "auto" ? "the first channel to change"
+                     : f.matchBy === "name" ? "the channel with the same name" : "the same channel number"}, edge and occurrence.`
+                  : "Its own reference: use it when the event starts on another channel, edge or occurrence in B."}>
+                  <Segmented label="B's reference" value={f.refBSame ? "same" : "own"} testId="ref-b-same"
+                    onChange={(v) => set(v === "same" ? { refBSame: true } : {
+                      refBSame: false, refBMode: f.refMode, refBEdge: f.refEdge, refBOccurrence: f.occurrence, refBSearchFrom: f.searchFrom,
+                      refBChannel: f.refBChannel !== null && p.refB!.chans.some((c) => c.index === f.refBChannel) ? f.refBChannel
+                        : p.refB!.chans.some((c) => c.index === f.refChannel) ? f.refChannel : p.refB!.chans[0]?.index ?? null })}
+                    options={[{ value: "same", label: "Same as A" }, { value: "own", label: "Its own" }]} />
                 </Field>
-              ))}
-              {f.refMode === "cursor" && p.cursorFields.length === 0 && (
-                <p className="body-text">Open a capture, then double-click its waveform where the measurement starts.</p>
-              )}
-              {f.refMode === "manual" && (
-                <Field label="Channel" htmlFor="ref-ch" error={p.errors.refChannel}>
-                  <select id="ref-ch" value={f.refChannel ?? ""} data-test="ref-channel"
-                    onChange={(e) => set({ refChannel: e.target.value === "" ? null : Number(e.target.value) })}>
-                    {f.refChannel === null && <option value="">Choose…</option>}
-                    {chans.map((c) => <option key={c.index} value={c.index}>D{c.index} · {c.name}</option>)}
-                  </select>
-                </Field>
-              )}
-              {f.refMode !== "cursor" && (
-              <Field label="Edge">
-                <Segmented label="Reference edge" value={f.refEdge} options={EDGE_OPTS(true)} testId="ref-edge"
-                  onChange={(v) => set({ refEdge: v })} />
-              </Field>
-              )}
-              {f.refMode !== "cursor" && (
-              <div className="field-row">
-                {f.refMode === "manual" && (
-                  <Field label="Occurrence" htmlFor="occ" error={p.errors.occurrence} hint="1 = first edge">
-                    <input id="occ" type="text" inputMode="numeric" value={f.occurrence} data-test="occurrence"
-                      onChange={(e) => set({ occurrence: e.target.value })} />
+                {!f.refBSame && (
+                  <RefFields prefix="ref-b-" chans={p.refB.chans}
+                    mode={f.refBMode} channel={f.refBChannel} edge={f.refBEdge} occurrence={f.refBOccurrence} searchFrom={f.refBSearchFrom}
+                    errors={{ channel: p.errors.refBChannel, occurrence: p.errors.refBOccurrence, searchFrom: p.errors.refBSearchFrom }}
+                    onChange={(v) => set({
+                      ...(v.mode !== undefined && { refBMode: v.mode }), ...(v.channel !== undefined && { refBChannel: v.channel }),
+                      ...(v.edge !== undefined && { refBEdge: v.edge }), ...(v.occurrence !== undefined && { refBOccurrence: v.occurrence }),
+                      ...(v.searchFrom !== undefined && { refBSearchFrom: v.searchFrom }) })} />
+                )}
+                {(f.refBSame ? f.refMode : f.refBMode) === "cursor" && (
+                  <Field label="Cursor in B" htmlFor="cur-b" error={p.errors.cursorB}
+                    hint={f.refBSame ? "time in capture B · empty = the same time as A" : "time in capture B"}>
+                    <TimeInput id="cur-b" value={f.cursors[p.refB.path] ?? { text: "", unit: "ms" }} placeholder="not placed"
+                      testId="cursor-b" onChange={(q) => set({ cursors: { ...f.cursors, [p.refB!.path]: q } })} />
                   </Field>
                 )}
-                <Field label="Search from" htmlFor="from" error={p.errors.searchFrom} hint="empty = capture start">
-                  <TimeInput id="from" value={f.searchFrom} onChange={(q) => set({ searchFrom: q })} placeholder="start" />
-                </Field>
-              </div>
-              )}
-            </section>
+              </section>
+            )}
 
             <section className="well">
               <h3 className="well-cap">Other channels</h3>

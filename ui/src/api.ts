@@ -1,7 +1,7 @@
 // Thin fetch wrappers.  Errors become one readable sentence (the server's
 // `detail`), never a stack trace in the UI.
 import { API } from "./constants";
-import type { AppStatus, Comparison, FileEntry, MatchBy, Result, Settings, Tolerance, UpdateInfo, UpdatePackage, Wave } from "./types";
+import type { AppStatus, Comparison, FileEntry, MatchBy, ReferenceB, Result, Settings, Tolerance, UpdateInfo, UpdatePackage, Wave } from "./types";
 
 export class ApiError extends Error {}
 export class ServerGone extends ApiError {}     // no answer at all, as opposed to an error reply
@@ -51,10 +51,11 @@ export const api = {
   setLogic2: (path: string | null) => post<AppStatus["logic2"]>("settings/logic2", { path }),
   // activity=false: the measured edges only (instant); true adds edge counts, time high, shortest pulse
   compare: (a_id: number, b_id: number, settings: Settings, tolerance: Tolerance, span_s: number | null, match: MatchBy,
-            activity = true, cursor_b_s: number | null = null) =>
-    post<Comparison>("compare", { a_id, b_id, settings, tolerance, span_s, match, activity, cursor_b_s }),
-  exportCompare: (a_id: number, b_id: number, settings: Settings, tolerance: Tolerance, span_s: number | null, match: MatchBy, unit: string, path: string) =>
-    post<{ path: string; captures: number; skipped: string[] }>("export/compare", { a_id, b_id, settings, tolerance, span_s, match, unit, path }),
+            activity = true, cursor_b_s: number | null = null, reference_b: ReferenceB | null = null) =>
+    post<Comparison>("compare", { a_id, b_id, settings, tolerance, span_s, match, activity, cursor_b_s, reference_b }),
+  exportCompare: (a_id: number, b_id: number, settings: Settings, tolerance: Tolerance, span_s: number | null, match: MatchBy, unit: string, path: string,
+                  cursor_b_s: number | null = null, reference_b: ReferenceB | null = null) =>
+    post<{ path: string; captures: number; skipped: string[] }>("export/compare", { a_id, b_id, settings, tolerance, span_s, match, unit, path, cursor_b_s, reference_b }),
   quit: () => post<{ ok: boolean }>("quit", {}),
   update: () => call<UpdateInfo>("update"),
   setUpdateFolder: (path: string | null) => post<UpdateInfo>("update/folder", { path }),

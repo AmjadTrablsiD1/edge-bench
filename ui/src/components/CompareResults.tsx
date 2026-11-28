@@ -2,9 +2,9 @@
 // reason the core found, plus the side-by-side numbers it compared.
 import { useMemo, useState } from "react";
 import { measuredText, num } from "../format";
-import type { CompareRow, Comparison, Metrics, Verdict } from "../types";
+import type { ChannelPair, CompareRow, Comparison, Metrics, Verdict } from "../types";
 import { rowId } from "./CompareWave";
-import { Pill } from "./ui";
+import { Pill, Segmented } from "./ui";
 
 const TONE: Record<Verdict, "ok" | "ref" | "miss" | "muted" | "busy"> = {
   same: "ok", changed: "busy", critical: "miss", excluded: "muted", missing: "muted",
@@ -22,6 +22,8 @@ const pct = (v: number | null | undefined) => (v === null || v === undefined ? "
 
 export function CompareResults(p: { cmp: Comparison; selected: number | null; onSelect: (i: number) => void }) {
   const [byRisk, setByRisk] = useState(true);
+  const [view, setView] = useState<"channels" | "pairs">("channels");
+  const [pair, setPair] = useState<[number, number] | null>(null);
   const rows = useMemo(() => {
     const r = [...p.cmp.rows];
     if (byRisk) r.sort((a, b) => ORDER[a.verdict] - ORDER[b.verdict] || rowId(a) - rowId(b));
@@ -29,12 +31,19 @@ export function CompareResults(p: { cmp: Comparison; selected: number | null; on
   }, [p.cmp, byRisk]);
   const res = p.cmp.resolution_s;
   const sel = p.cmp.rows.find((r) => rowId(r) === p.selected) ?? null;
+  const selPair = view === "pairs" && pair ? p.cmp.pairs.find((x) => x.i === pair[0] && x.j === pair[1]) ?? null : null;
   const dt = (m: Metrics | null) => (m && (m.status === "ok" || m.status === "reference") ? measuredText(m.dt, res)
     : m ? p.cmp.status_labels[m.status] ?? m.status : "—");
 
   return (
     <div className="workspace-bottom">
       <div className="table-wrap" data-test="compare-results">
+        <div className="results-tabs">
+          <Segmented label="Compare view" value={view} testId="compare-view" onChange={(v) => setView(v)}
+            options={[{ value: "channels", label: `Δt from the reference ${p.cmp.outcome.channels.matched}/${p.cmp.outcome.channels.compared}` },
+                      { value: "pairs", label: `Between channels ${p.cmp.outcome.pairs.matched}/${p.cmp.outcome.pairs.compared}` }]} />
+        </div>
+        {view === "pairs" ? <PairMatrix cmp={p.cmp} selected={pair} onSelect={setPair} /> : (
         <table className="results">
           <thead>
             <tr>
@@ -43,6 +52,7 @@ export function CompareResults(p: { cmp: Comparison; selected: number | null; on
               <th className="sortable" aria-sort={byRisk ? "descending" : "none"} onClick={() => setByRisk(true)} title="Most risky first">Verdict {byRisk ? "▼" : ""}</th>
               <th>Why</th>
               <th className="num-col">B − A</th>
+              <th className="num-col" title="Δt from the reference matches when B − A is within ± this">Δt match</th>
               <th className="num-col">Δt A</th>
               <th className="num-col">Δt B</th>
             </tr>
@@ -61,16 +71,92 @@ export function CompareResults(p: { cmp: Comparison; selected: number | null; on
                 <td className="num-col mono strong" data-test={`cmp-delta-${rowId(r)}`}>
                   {r.dt_delta === null ? "—" : `${r.dt_delta > 0 ? "+" : ""}${measuredText(r.dt_delta, res)}`}
                 </td>
+                <td className={`num-col mono ${r.dt_matched === false ? "bad" : ""}`} data-test={`cmp-match-${rowId(r)}`}
+                  title={r.dt_limit !== null ? `allowed ±${measuredText(r.dt_limit, res)}` : undefined}>
+                  {r.dt_matched === null ? "—" : r.dt_matched ? `✓ ±${measuredText(r.dt_limit, res)}` : "✗ no"}
+                </td>
                 <td className="num-col mono">{dt(r.a)}</td>
                 <td className="num-col mono">{dt(r.b)}</td>
               </tr>
             ))}
           </tbody>
         </table>
+        )}
       </div>
       <div className="evidence-panel" data-test="compare-evidence" tabIndex={0} aria-label="Why this channel was flagged">
-        {sel ? <Detail cmp={p.cmp} r={sel} /> : <Summary cmp={p.cmp} />}
+        {selPair ? <PairDetail cmp={p.cmp} x={selPair} /> : sel && view === "channels" ? <Detail cmp={p.cmp} r={sel} /> : <Summary cmp={p.cmp} />}
       </div>
+    </div>
+  );
+}
+
+/** Every two channels: B − A of the delay from the row channel to the column channel. */
+function PairMatrix(p: { cmp: Comparison; selected: [number, number] | null; onSelect: (x: [number, number]) => void }) {
+  const res = p.cmp.resolution_s;
+  const ids = [...new Set(p.cmp.pairs.flatMap((x) => [x.i, x.j]))];
+  const name = new Map(p.cmp.pairs.flatMap((x) => [[x.i, x.name_i], [x.j, x.name_j]] as [number, string][]));
+  const at = new Map(p.cmp.pairs.map((x) => [`${x.i}|${x.j}`, x]));
+  if (ids.length < 2) {
+    return <p className="body-text pad">Fewer than two channels have an edge after the reference in both captures: no pairs to compare.</p>;
+  }
+  return (
+    <table className="pair-matrix" data-test="pair-matrix" aria-label="Delay between every two channels, B minus A">
+      <thead>
+        <tr><th className="corner">from ↓ to →</th>
+          {ids.slice(1).map((j) => <th key={j} scope="col" title={name.get(j)}><span className="mono">D{j}</span> {name.get(j)}</th>)}</tr>
+      </thead>
+      <tbody>
+        {ids.slice(0, -1).map((i, row) => (
+          <tr key={i}>
+            <th scope="row" title={name.get(i)}><span className="mono">D{i}</span> {name.get(i)}</th>
+            {ids.slice(1).map((j, col) => {
+              if (col < row) return <td key={j} className="empty" />;
+              const x = at.get(`${i}|${j}`)!;
+              const sel = p.selected?.[0] === i && p.selected?.[1] === j;
+              return (
+                <td key={j} className={`cell mono ${x.matched ? "ok" : "bad"} ${sel ? "selected" : ""}`} data-test={`pair-${i}-${j}`}
+                  tabIndex={0} role="button" onClick={() => p.onSelect([i, j])}
+                  onKeyDown={(e) => { if (e.key === "Enter") p.onSelect([i, j]); }}
+                  aria-label={`${name.get(i)} to ${name.get(j)}: ${x.matched ? "matched" : "differs"}, B minus A ${measuredText(x.delta, res)}`}
+                  title={`D${i} ${x.name_i} → D${j} ${x.name_j}\nA ${measuredText(x.delay_a, res)} · B ${measuredText(x.delay_b, res)}\nallowed ±${measuredText(x.limit, res)}`}>
+                  {x.matched ? "✓" : "✗"} {x.delta > 0 ? "+" : ""}{measuredText(x.delta, res)}
+                </td>
+              );
+            })}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function PairDetail({ cmp, x }: { cmp: Comparison; x: ChannelPair }) {
+  const res = cmp.resolution_s;
+  return (
+    <>
+      <div className="evidence-head">
+        <span className="eyebrow">D{x.i} {x.name_i} → D{x.j} {x.name_j}</span>
+        <Pill tone={x.matched ? "ok" : "miss"}>{x.matched ? "Matched" : "Differs"}</Pill>
+      </div>
+      <table className="ab-table" data-test="pair-detail">
+        <thead><tr><th></th><th className="a">A · baseline</th><th className="b">B · new</th></tr></thead>
+        <tbody>
+          <tr><th>Delay</th><td>{measuredText(x.delay_a, res)}</td><td>{measuredText(x.delay_b, res)}</td></tr>
+        </tbody>
+      </table>
+      <p className="body-text">B − A: <b>{x.delta > 0 ? "+" : ""}{measuredText(x.delta, res)}</b>, allowed ±{measuredText(x.limit, res)}.
+        {" "}This does not depend on either reference: it is when {x.name_j} fired after {x.name_i}.</p>
+    </>
+  );
+}
+
+function Outcome({ cmp }: { cmp: Comparison }) {
+  const o = cmp.outcome;
+  return (
+    <div className={`outcome ${o.matched ? "ok" : "bad"}`} data-test="compare-outcome-detail" role="status">
+      <b>{o.headline}</b>
+      <span>Δt from the reference {o.channels.matched}/{o.channels.compared} · between channels {o.pairs.matched}/{o.pairs.compared}</span>
+      {o.reasons.length > 0 && <ul tabIndex={0} aria-label="Why not matched">{o.reasons.map((r, k) => <li key={k}>{r}</li>)}</ul>}
     </div>
   );
 }
@@ -79,6 +165,7 @@ function Summary({ cmp }: { cmp: Comparison }) {
   const s = cmp.summary;
   return (
     <div>
+      <Outcome cmp={cmp} />
       <div className="eyebrow">Comparison</div>
       <div className="verdict-grid" data-test="compare-summary">
         <div className="vcell critical"><b>{s.critical}</b><span>critical</span></div>
@@ -118,6 +205,8 @@ function Detail({ cmp, r }: { cmp: Comparison; r: CompareRow }) {
         <tbody>
           {line("Δt", m(r.a, (v) => v.dt === null ? cmp.status_labels[v.status] : measuredText(v.dt, res)),
                       m(r.b, (v) => v.dt === null ? cmp.status_labels[v.status] : measuredText(v.dt, res)))}
+          {r.dt_limit !== null && line("Δt match", r.dt_matched ? "matched" : "differs",
+            `B − A ${r.dt_delta !== null && r.dt_delta > 0 ? "+" : ""}${measuredText(r.dt_delta, res)} (±${measuredText(r.dt_limit, res)})`)}
           {line("Edge", m(r.a, (v) => v.edge ?? "—"), m(r.b, (v) => v.edge ?? "—"))}
           {line("Level at ref", m(r.a, (v) => String(v.level_at_ref ?? "—")), m(r.b, (v) => String(v.level_at_ref ?? "—")))}
           {line("First pulse", m(r.a, (v) => measuredText(v.first_pulse, res)), m(r.b, (v) => measuredText(v.first_pulse, res)))}

@@ -35,14 +35,15 @@ def unit_scale(unit: str) -> float:
     raise ValueError(f"unknown time unit {unit!r}")
 
 
-def _header(ws, cols: list[str], widths: list[int] | None = None) -> None:
+def _header(ws, cols: list[str], widths: list[int] | None = None, row: int = 1) -> None:
+    """The header row (row `row`; anything above it stays visible too)."""
     ws.append(cols)
     for i, _ in enumerate(cols, 1):
-        cell = ws.cell(row=1, column=i)
+        cell = ws.cell(row=row, column=i)
         cell.fill, cell.font = _HEAD_FILL, _HEAD_FONT
         cell.alignment = Alignment(vertical="center", wrap_text=True)
         ws.column_dimensions[get_column_letter(i)].width = (widths or [])[i - 1] if widths else X.col_width
-    ws.freeze_panes = "A2"
+    ws.freeze_panes = f"A{row + 1}"
 
 
 def _num(v: float | None, scale: float, resolution: float | None = None) -> float | None:
@@ -173,14 +174,27 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
     wb = Workbook()
     ws = wb.active
     ws.title = C.compare.sheet_compare
+    out_ = cmp.outcome
+    ws.append([f"{out_['headline']}", f"Δt from the reference: {out_['channels']['matched']} of "
+               f"{out_['channels']['compared']} channels match · between channels: {out_['pairs']['matched']} of "
+               f"{out_['pairs']['compared']} pairs match"])
+    ws.cell(row=1, column=1).font = Font(bold=True, size=13)
+    ws.cell(row=1, column=1).fill = PatternFill("solid", fgColor=X.match_fill if out_["matched"] else X.miss_fill)
+    ws.cell(row=1, column=2).font = Font(bold=True)
+    for reason in out_["reasons"]:
+        ws.append(["", reason])
+    ws.append([])
+    top = ws.max_row
     cols = ["Channel A", "Channel B", "Name (A)", "Name (B)", "Verdict",
-            f"Δt A [{unit}]", f"Δt B [{unit}]", f"B − A [{unit}]", "Edge A", "Edge B",
+            f"Δt A [{unit}]", f"Δt B [{unit}]", f"B − A [{unit}]", f"Allowed ± [{unit}]", "Δt matched",
+            "Edge A", "Edge B",
             "Level@ref A", "Level@ref B", f"First pulse A [{unit}]", f"First pulse B [{unit}]",
             "Edges A", "Edges B", "Time high A", "Time high B",
             f"Shortest pulse A [{unit}]", f"Shortest pulse B [{unit}]", "Why"]
-    widths = [10, 10, 20, 20, 11] + [X.col_width] * 3 + [9, 9, 11, 11] + [X.col_width] * 2 + [9, 9, 11, 11] \
+    widths = [10, 10, 20, 20, 11] + [X.col_width] * 4 + [11, 9, 9, 11, 11] + [X.col_width] * 2 + [9, 9, 11, 11] \
         + [X.col_width] * 2 + [80]
-    _header(ws, cols, widths)
+    _header(ws, cols, widths, row=top + 1)
+    at = {c: k + 1 for k, c in enumerate(cols)}
     for r in cmp.rows:
         a, b = r.a, r.b
         g = lambda m, k: getattr(m, k) if m is not None else None  # noqa: E731
@@ -188,6 +202,7 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
             r.index if r.name_a is not None else None, r.index_b, r.name_a, r.name_b,
             verdicts.get(r.verdict, r.verdict),
             _num(g(a, "dt"), sc, res), _num(g(b, "dt"), sc, res), _num(r.dt_delta, sc, res),
+            _num(r.dt_limit, sc, res), {True: "yes", False: "NO", None: "—"}[r.dt_matched],
             g(a, "edge"), g(b, "edge"), g(a, "level_at_ref"), g(b, "level_at_ref"),
             _num(g(a, "first_pulse"), sc, res), _num(g(b, "first_pulse"), sc, res),
             g(a, "edges"), g(b, "edges"),
@@ -201,12 +216,30 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
         if fill:
             for c in range(1, 6):
                 ws.cell(row=row, column=c).fill = fill
-        for c in (6, 7, 8, 13, 14, 19, 20):
-            ws.cell(row=row, column=c).number_format = "0.0########"
-        for c in (17, 18):
-            ws.cell(row=row, column=c).number_format = "0.0%"
+        if r.dt_matched is False:
+            ws.cell(row=row, column=at["Δt matched"]).fill = _MISS_FILL
+        for c in cols:
+            if c.endswith(f"[{unit}]"):
+                ws.cell(row=row, column=at[c]).number_format = "0.0########"
+        for c in ("Time high A", "Time high B"):
+            ws.cell(row=row, column=at[c]).number_format = "0.0%"
         ws.cell(row=row, column=len(cols)).alignment = Alignment(wrap_text=True, vertical="top")
-    ws.auto_filter.ref = ws.dimensions
+    ws.auto_filter.ref = f"A{top + 1}:{ws.cell(row=ws.max_row, column=len(cols)).coordinate}"
+
+    # ---- every two channels: the delay between them, A against B
+    wp = wb.create_sheet(C.compare.sheet_pairs)
+    _header(wp, ["From", "To", f"Delay A [{unit}]", f"Delay B [{unit}]", f"B − A [{unit}]", f"Allowed ± [{unit}]",
+                 "Matched"], [22, 22] + [X.col_width] * 4 + [10])
+    for pr in cmp.pairs:
+        wp.append([f"D{pr.i} {pr.name_i}", f"D{pr.j} {pr.name_j}", _num(pr.delay_a, sc, res), _num(pr.delay_b, sc, res),
+                   _num(pr.delta, sc, res), _num(pr.limit, sc, res), "yes" if pr.matched else "NO"])
+        for c in range(3, 7):
+            wp.cell(row=wp.max_row, column=c).number_format = "0.0########"
+        if not pr.matched:
+            for c in (1, 2, 7):
+                wp.cell(row=wp.max_row, column=c).fill = _MISS_FILL
+    if cmp.pairs:
+        wp.auto_filter.ref = wp.dimensions
 
     _results_sheet(wb.create_sheet(), C.compare.sheet_a, [cmp.result_a], unit)
     _results_sheet(wb.create_sheet(), C.compare.sheet_b, [cmp.result_b], unit)
@@ -214,6 +247,13 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
     st = wb.create_sheet(X.sheet_settings)
     _header(st, ["Setting", "Value"], [34, 80])
     t, s = cmp.tolerance, cmp.settings
+
+    def rule_text(x):
+        if x.ref_mode == "cursor":
+            return f"a cursor at {x.cursor_s:.9f} s" if x.cursor_s is not None else "a cursor"
+        return (f"{'first channel to change' if x.ref_mode == 'auto' else f'channel {x.ref_channel}'}, "
+                f"{x.ref_edge} edge #{x.occurrence}"
+                + (f", searched from {x.search_from_s:.9g} s" if x.search_from_s is not None else ""))
 
     def ref_text(ref):
         if not ref:
@@ -226,9 +266,9 @@ def write_comparison(cmp, out: Path, unit: str = C.units.default_export_unit) ->
         ("Exported at", _dt.datetime.now().isoformat(timespec="seconds")),
         ("Baseline (A)", cmp.file_a), ("New (B)", cmp.file_b),
         ("Reference in A", ref_text(cmp.reference_a)), ("Reference in B", ref_text(cmp.reference_b)),
-        ("Reference rule", "a cursor placed on each capture" if s.ref_mode == "cursor" else
-                           f"{'first channel to change' if s.ref_mode == 'auto' else f'channel {s.ref_channel}'}, "
-                           f"{s.ref_edge} edge #{s.occurrence}"),
+        ("Result", f"{cmp.outcome['headline']}" + (": " + " ".join(cmp.outcome["reasons"]) if cmp.outcome["reasons"] else "")),
+        ("Reference rule in A", rule_text(s)),
+        ("Reference rule in B", rule_text(cmp.settings_b) if cmp.settings_b else rule_text(s)),
         ("Target edge", s.target_edge),
         ("Glitch filter", fmt_time(s.glitch_s) if s.glitch_s else "off"),
         ("Span compared after each reference", fmt_time(cmp.span_s, res) if cmp.span_s else "—"),

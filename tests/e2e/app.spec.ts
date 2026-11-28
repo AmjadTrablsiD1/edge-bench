@@ -560,6 +560,89 @@ test("compare: an error is said, not a spinner forever", async ({ page }) => {
   for (let i = errors.length - 1; i >= 0; i--) if (errors[i].includes("Failed to load resource")) errors.splice(i, 1);
 });
 
+async function openTwo(page: Page, a: string, b: string, ready: RegExp) {
+  await page.goto("/");
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  for (const p of [a, b]) {
+    await page.locator("[data-test=path-input]").fill(p);
+    await page.locator("[data-test=path-input]").press("Enter");
+    await expect(page.locator("[data-test=file-item]", { hasText: path.basename(p) })).toContainText(ready, { timeout: 20_000 });
+  }
+  await page.locator("[data-test=mode] button", { hasText: "Compare" }).click();
+}
+
+test("compare: the same capture read two ways is a MATCH, every channel and every pair", async ({ page }) => {
+  await openTwo(page, path.join(FIX, "logic8_bin"), path.join(FIX, "logic8_digital.csv"), /ch/);
+  await expect(page.locator("[data-test=compare-outcome]")).toHaveText("MATCH");
+  await expect(page.locator("[data-test=compare-outcome-detail]")).toContainText("Δt from the reference 8/8 · between channels 28/28");
+  await expect(page.locator("[data-test=cmp-match-3]")).toContainText("✓ ±");
+  await page.locator("[data-test=compare-view] button", { hasText: "Between channels" }).click();
+  await expect(page.locator("[data-test=pair-matrix] td.cell")).toHaveCount(28);
+  await expect(page.locator("[data-test=pair-matrix] td.cell.bad")).toHaveCount(0);
+  await axe(page);
+});
+
+test("compare: B with its own reference, the verdict and the channel pairs", async ({ page }, info) => {
+  // board_a / board_b: PLL_LOCK lost in B, a glitch on FAULT, PWM stops early, RESET_N +20 µs (inside tolerance)
+  await openTwo(page, path.join(FIX, "board_a.sal"), path.join(FIX, "board_b.sal"), /100 MS\/s/);
+  await page.locator("[data-test=ref-channel]").selectOption({ label: "D4 · PWR_GOOD" });
+  const verdict = page.locator("[data-test=compare-outcome-detail]");
+  await expect(page.locator("[data-test=compare-outcome]")).toHaveText("NOT MATCHED");
+  await expect(verdict).toContainText("An edge after the reference in A but not in B: D6 PLL_LOCK.");
+  await expect(verdict).toContainText("An edge after the reference in B but not in A: D7 FAULT.");
+  await expect(page.locator("[data-test=cmp-match-5]")).toContainText("✓ ±");          // RESET_N: +20 µs is allowed
+  await expect(page.locator("[data-test=cmp-match-6]")).toHaveText("✗ no");           // PLL_LOCK
+  await expect(page.locator("[data-test=ref-b]")).toContainText("The same reference as A: the same channel number");
+
+  // B measured from its own reference: RESET_N.  Every Δt now differs; between channels little changes
+  await page.locator("[data-test=ref-b-same] button", { hasText: "Its own" }).click();
+  await expect(page.locator("[data-test=ref-b-ref-channel]")).toHaveValue("4");        // starts as A's choice
+  await page.locator("[data-test=ref-b-ref-channel]").selectOption({ label: "D5 · RESET_N" });
+  await expect(verdict).toContainText("Δt from the reference 0/8");
+  await expect(verdict).toContainText("Δt from the reference differs on 5 of 8 channels");
+  await page.locator("[data-test=compare-view] button", { hasText: "Between channels" }).click();
+  const matrix = page.locator("[data-test=pair-matrix]");
+  await expect(matrix.locator("td.cell")).toHaveCount(10);
+  await expect(page.locator("[data-test=pair-0-1]")).toContainText("✓");             // SPI_CLK -> SPI_MOSI did not move
+  await expect(page.locator("[data-test=pair-0-5]")).toContainText("✓ +20 µs");      // -> RESET_N: 20 µs of ~7.5 ms, allowed
+  await expect(page.locator("[data-test=pair-0-3]")).toContainText("✗ +2.5 ms");     // -> PWM_FAN: another PWM edge
+  await page.locator("[data-test=pair-0-3]").click();
+  await expect(page.locator("[data-test=pair-detail]")).toContainText("Delay");
+  await expect(page.locator("[data-test=compare-evidence]")).toContainText("B − A: +2.5 ms, allowed ±");
+  await page.screenshot({ path: `${SHOTS}/${info.project.name}-20-compare-own-ref.png` });
+  await axe(page);
+
+  // a reference that does not exist in B is refused in place, not sent
+  await page.locator("[data-test=ref-b-ref-mode] button", { hasText: "Channel" }).click();
+  await page.locator("[data-test=ref-b-occurrence]").fill("0");
+  await expect(page.locator("[data-test=ref-b]")).toContainText("Whole number, 1 or more.");
+  await expect(page.locator("[data-test=compare-error]")).toContainText("Fix the highlighted settings under Reference in B.");
+  await page.locator("[data-test=ref-b-occurrence]").fill("1");
+  await expect(page.locator("[data-test=compare-outcome]")).toHaveText("NOT MATCHED");
+
+  // back to the same reference: the first answer again
+  await page.locator("[data-test=ref-b-same] button", { hasText: "Same as A" }).click();
+  await page.locator("[data-test=compare-view] button", { hasText: "Δt from the reference" }).click();
+  await expect(page.locator("[data-test=cmp-match-5]")).toContainText("✓ ±");
+});
+
+test("compare: the Excel workbook carries B's own reference and the verdict", async ({ page }) => {
+  await openTwo(page, path.join(FIX, "board_a.sal"), path.join(FIX, "board_b.sal"), /100 MS\/s/);
+  await page.locator("[data-test=ref-channel]").selectOption({ label: "D4 · PWR_GOOD" });
+  await page.locator("[data-test=ref-b-same] button", { hasText: "Its own" }).click();
+  await page.locator("[data-test=ref-b-ref-channel]").selectOption({ label: "D5 · RESET_N" });
+  await expect(page.locator("[data-test=compare-outcome]")).toHaveText("NOT MATCHED");
+  let sent: any = null;
+  await page.route("**/api/dialog", (r) => r.fulfill({ json: { paths: ["/tmp/edge-bench-e2e-compare.xlsx"] } }));
+  await page.route("**/api/export/compare", (r) => { sent = JSON.parse(r.request().postData() ?? "{}");
+    return r.fulfill({ json: { path: "/tmp/edge-bench-e2e-compare.xlsx", captures: 2, skipped: [] } }); });
+  await page.locator("[data-test=export]").click();
+  await expect(page.locator("[data-test=toast-ok]")).toContainText("comparison of 2 captures");
+  expect(sent.reference_b).toEqual({ ref_mode: "manual", ref_channel: 5, ref_edge: "rising", occurrence: 1,
+                                     search_from_s: null, cursor_s: null });
+});
+
 test("compare: swap, tolerance and back to measure", async ({ page }) => {
   await openPair(page);
   await page.locator("[data-test=swap]").click();
@@ -588,7 +671,7 @@ test("compare: shell stays an instrument", async ({ page }) => {
     scrollers: [".inspector-scroll", ".file-list", ".table-wrap"],
     cases: [{ name: "compare", load: async (p: Page) => { await clearServer(p); await openPair(p); },
       must: ["[data-test=mode]", "[data-test=pick-a]", "[data-test=pick-b]", "[data-test=swap]",
-             "[data-test=export]", "[data-test=compare-results]", "[data-test=compare-summary]"] }],
+             "[data-test=export]", "[data-test=compare-results]", "[data-test=compare-outcome]", "[data-test=compare-outcome-detail]"] }],
   });
   expect(failures, failures.join("\n")).toEqual([]);
   expect(await pageScrolls(page)).toEqual({ x: false, y: false });

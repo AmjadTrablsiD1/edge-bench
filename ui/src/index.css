@@ -181,6 +181,27 @@ dl.evidence dd.path { font-size: 10px; }
 .update-card { border: 1px solid var(--activeLine); border-radius: 6px; padding: 10px 12px; margin: 4px 0 10px; }
 .update-card .notes-head { font-size: 11px; color: var(--muted); margin: 8px 0 4px; }
 .warn-text { color: var(--coral); }
+.outcome { border: 1px solid var(--line); border-left: 4px solid var(--positive); border-radius: 6px; padding: 8px 10px; margin: 0 0 10px; display: grid; gap: 3px; }
+.outcome.bad { border-left-color: var(--coral); }
+.outcome b { font-size: 15px; letter-spacing: .4px; color: var(--positive); }
+.outcome.bad b { color: var(--coral); }
+.outcome span { font-size: 11.5px; color: var(--secondary); }
+.outcome ul { margin: 4px 0 0; padding-left: 16px; font-size: 11.5px; color: var(--text); line-height: 1.45; max-height: 7.3em; overflow-y: auto; }
+.outcome-pill { font: 600 11px/1 Inter, sans-serif; letter-spacing: .4px; padding: 6px 9px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.outcome-pill.ok { color: var(--positive); }
+.outcome-pill.bad { color: var(--coral); }
+.results-tabs { position: sticky; left: 0; padding: 6px 8px 4px; }
+.results td.bad { color: var(--coral); }
+.pair-matrix { border-collapse: separate; border-spacing: 2px; font-size: 11px; margin: 2px 8px 10px; }
+.pair-matrix th { font-weight: 500; color: var(--secondary); text-align: left; padding: 3px 6px; white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.pair-matrix th.corner { color: var(--muted); font-size: 10px; }
+.pair-matrix td { padding: 4px 7px; border-radius: 4px; white-space: nowrap; text-align: right; }
+.pair-matrix td.cell { cursor: pointer; border: 1px solid var(--line); background: var(--surface); }
+.pair-matrix td.cell.ok { color: var(--positive); }
+.pair-matrix td.cell.bad { color: var(--coral); border-color: var(--coral); }
+.pair-matrix td.cell.selected { outline: 2px solid var(--focus); outline-offset: 1px; }
+.pair-matrix td.empty { background: transparent; }
+.body-text.pad { padding: 10px 12px; }
 .progress { height: 6px; border-radius: 3px; background: var(--lineSoft); overflow: hidden; margin: 2px 0 8px; }
 .progress span { display: block; height: 100%; background: var(--accent); transition: width var(--motion, 150ms) linear; }
 .progress span.indeterminate { animation: slide 1.2s ease-in-out infinite; }

@@ -174,7 +174,10 @@ export function CompareWave(p: Props) {
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       const r = p.cmp?.reference_a;
-      ctx.fillText(r ? (r.channel === null ? "CURSOR (A and B)" : `REF ${r.name}${refArrow(r.edge)} (A and B)`) : "REF", x0 + 5 * g.k, 6 * g.k);
+      const rb = p.cmp?.reference_b;
+      const say = (x: typeof r) => (!x ? "none" : x.channel === null ? "cursor" : `${x.name}${refArrow(x.edge)}`);
+      ctx.fillText(!r ? "REF" : say(r) === say(rb ?? null) ? (r.channel === null ? "CURSOR (A and B)" : `REF ${say(r)} (A and B)`)
+        : `REF A: ${say(r)} · B: ${say(rb ?? null)}`, x0 + 5 * g.k, 6 * g.k);
     }
     ctx.strokeStyle = token("line");
     ctx.lineWidth = 1;

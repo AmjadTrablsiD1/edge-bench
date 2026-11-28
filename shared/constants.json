@@ -180,6 +180,7 @@
     "header_font": "FFFFFF",
     "ref_fill": "FFF2CC",
     "miss_fill": "FDE2E1",
+    "match_fill": "D9F2E6",
     "col_width": 16,
     "name_col_width": 26
   },
@@ -283,6 +284,10 @@
     ],
     "default_match": "number",
     "span_chunk_edges": 4000000,
+    "outcome_names": 4,
+    "match_slack_samples": 0.001,
+    "unknown_resolution_s": 1e-09,
+    "sheet_pairs": "Channel pairs",
     "summary_block_edges": 4096,
     "summary_min_edges": 2000000,
     "quick_show_ms": 400

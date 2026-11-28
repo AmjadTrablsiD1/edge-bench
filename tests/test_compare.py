@@ -124,20 +124,30 @@ def test_span_metrics_match_naive_samples(seed, chunk, monkeypatch):
         assert shortest == pytest.approx(min(np.diff(want_edges)) / rate, abs=1e-12)
 
 
+def comparison_table(ws) -> tuple[list, dict]:
+    """The Comparison sheet's table, below the verdict lines: (header, rows by channel A)."""
+    top = next(r[0].row for r in ws.iter_rows() if r[0].value == "Channel A")
+    hdr = [x.value for x in ws[top]]
+    return hdr, {r[0].value: [x.value for x in r] for r in ws.iter_rows(min_row=top + 1)}
+
+
 def test_compare_workbook(pair, tmp_path):
     a, b = pair
     c = compare(a, b, Settings(ref_channel=0))
     out = excel.write_comparison(c, tmp_path / "cmp.xlsx", unit="µs")
     wb = load_workbook(out)
-    assert wb.sheetnames == ["Comparison", "Baseline (A)", "New (B)", "Settings"]
+    assert wb.sheetnames == ["Comparison", "Channel pairs", "Baseline (A)", "New (B)", "Settings"]
     ws = wb["Comparison"]
-    hdr = [x.value for x in ws[1]]
-    rows = {r[0].value: [x.value for x in r] for r in ws.iter_rows(min_row=2)}   # keyed by channel A
+    assert ws["A1"].value == "NOT MATCHED" and "3 of 8 channels match" not in ws["B1"].value
+    assert ws["B1"].value.startswith("Δt from the reference: 5 of 8 channels match")
+    hdr, rows = comparison_table(ws)
     reset = rows[1]
     assert reset[hdr.index("Verdict")] == "Changed"
     assert reset[hdr.index("Δt A [µs]")] == 2000 and reset[hdr.index("Δt B [µs]")] == 2500
     assert reset[hdr.index("B − A [µs]")] == 500
-    assert rows[3][hdr.index("Verdict")] == "Critical"
+    assert reset[hdr.index("Allowed ± [µs]")] == 100 and reset[hdr.index("Δt matched")] == "NO"
+    assert rows[2][hdr.index("Δt matched")] == "yes"
+    assert rows[3][hdr.index("Verdict")] == "Critical" and rows[3][hdr.index("Δt matched")] == "NO"
     assert "Edge disappeared" in rows[3][hdr.index("Why")]
 
 
@@ -220,9 +230,8 @@ def test_workbook_records_name_matching(pair, tmp_path):
     a, _ = pair
     c = compare(a, csv_digital.load(REWIRED), Settings(ref_channel=0), match="name")
     wb = load_workbook(excel.write_comparison(c, tmp_path / "n.xlsx"))
-    ws = wb["Comparison"]
-    hdr = [x.value for x in ws[1]]
-    reset = next([x.value for x in r] for r in ws.iter_rows(min_row=2) if r[2].value == "RESET_N")
+    hdr, rows = comparison_table(wb["Comparison"])
+    reset = next(r for r in rows.values() if r[2] == "RESET_N")
     assert (reset[hdr.index("Channel A")], reset[hdr.index("Channel B")], reset[hdr.index("Name (B)")]) == (1, 3, "Reset_N")
     settings = {r[0].value: r[1].value for r in wb["Settings"].iter_rows(min_row=2)}
     assert settings["Matching"].startswith("by name")

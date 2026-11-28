@@ -143,36 +143,40 @@ def _reference(cap: Capture, s: Settings) -> tuple[Reference | None, list[str]]:
     return Reference(idx, name, e.kind, e.time, e.first_cross, 1), notes
 
 
+def measure_channel(ch, ref: Reference | None, s: Settings) -> ChannelResult:
+    """One channel against a reference that is already found (exclusions are the caller's)."""
+    r = ChannelResult(index=ch.index, name=ch.name, status="no_edge", edges_total=ch.edge_count)
+    if ref is None:
+        return r
+    r.level_at_ref = ch.level_at(ref.time)
+    if ref.channel == ch.index:
+        r.status, r.edge, r.time, r.dt = "reference", ref.edge, ref.time, 0.0
+        r.bounce = ref.time - ref.first_cross if s.glitch_s > 0 else None
+        return r
+    if r.level_at_ref is None:
+        r.status = "no_data"
+        return r
+    e = find_edge(ch, ref.time, s.target_edge, s.glitch_s)
+    if e is None:
+        return r
+    dt = e.time - ref.time
+    if s.window_s is not None and dt > s.window_s:
+        r.status, r.next_dt = "out_of_window", dt
+        return r
+    r.status, r.edge, r.time, r.dt = "ok", e.kind, e.time, dt
+    r.bounce = e.bounce_s if s.glitch_s > 0 else None
+    return r
+
+
 def run(cap: Capture, s: Settings) -> Result:
     s.validate()
     ref, notes = _reference(cap, s)
     rows: list[ChannelResult] = []
     for ch in cap.channels:
-        r = ChannelResult(index=ch.index, name=ch.name, status="excluded", edges_total=ch.edge_count)
-        rows.append(r)
         if ch.index in s.excluded and not (ref and ref.channel == ch.index):
+            rows.append(ChannelResult(index=ch.index, name=ch.name, status="excluded", edges_total=ch.edge_count))
             continue
-        if ref is None:
-            r.status = "no_edge"
-            continue
-        r.level_at_ref = ch.level_at(ref.time)
-        if ref.channel == ch.index:
-            r.status, r.edge, r.time, r.dt = "reference", ref.edge, ref.time, 0.0
-            r.bounce = ref.time - ref.first_cross if s.glitch_s > 0 else None
-            continue
-        if r.level_at_ref is None:
-            r.status = "no_data"
-            continue
-        e = find_edge(ch, ref.time, s.target_edge, s.glitch_s)
-        if e is None:
-            r.status = "no_edge"
-            continue
-        dt = e.time - ref.time
-        if s.window_s is not None and dt > s.window_s:
-            r.status, r.next_dt = "out_of_window", dt
-            continue
-        r.status, r.edge, r.time, r.dt = "ok", e.kind, e.time, dt
-        r.bounce = e.bounce_s if s.glitch_s > 0 else None
+        rows.append(measure_channel(ch, ref, s))
     if cap.resolution_s is None:
         notes.append("Sample rate unknown, so the ± resolution of Δt cannot be stated.")
     return Result(file=str(cap.path), reference=ref, channels=rows,
