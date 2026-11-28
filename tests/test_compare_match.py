@@ -788,3 +788,43 @@ def test_figures_draw_names_and_never_boxes(monkeypatch):
     dumb = figures.timing_dumbbell([("AC_DETECT", 0.0, 0.0, True), ("UC_HIGH", 1.2e-3, 2.0e-3, False),
                                     ("AMP_RESET", 3e-3, None, False), ("NEW", None, 1e-3, None)], 1e-3, "ms", "When")
     assert Image.open(io.BytesIO(dumb)).format == "PNG"
+
+
+def _excel_would_refuse(path) -> list[str]:
+    """What Excel treats as a damaged file, read from the package itself (Excel cannot be scripted here)."""
+    import re
+    import zipfile as zf
+    problems = []
+    with zf.ZipFile(path) as z:
+        for name in z.namelist():
+            if not (name.startswith("xl/worksheets/sheet") and name.endswith(".xml")):
+                continue
+            x = z.read(name).decode("utf-8")
+            panes = re.findall(r"<pane\b[^>]*>", x)
+            for sel in re.findall(r"<selection\b[^>]*>", x):
+                m = re.search(r'pane="(\w+)"', sel)
+                if m and not any(f'activePane="{m.group(1)}"' in pn or m.group(1) == "topLeft" for pn in panes):
+                    problems.append(f"{name}: selection in pane {m.group(1)}, but no such pane")
+            if re.search(r"<v>(-?inf|nan)</v>", x, re.I):
+                problems.append(f"{name}: inf or nan as a number")
+            if any(ord(c) < 32 and c not in "\t\n\r" for c in x):
+                problems.append(f"{name}: a control character")
+    return problems
+
+
+@pytest.mark.parametrize("case", ["order", "same", "cursor", "measure", "batch"])
+def test_every_workbook_is_one_excel_opens(case, tmp_path):
+    """The user could not open the 0.10.0 report: a selection in a frozen pane that had been removed."""
+    from app.measure import run
+    if case == "order":
+        out = excel.write_comparison(compare(board(), board({1: 800}), Settings(ref_channel=0)), tmp_path / "x.xlsx")
+    elif case == "same":
+        out = excel.write_comparison(compare(board(), board(), Settings(ref_channel=0)), tmp_path / "x.xlsx")
+    elif case == "cursor":
+        out = excel.write_comparison(compare(board(), board({3: 80}), Settings(ref_mode="cursor", cursor_s=900 / RATE),
+                                             cursor_b_s=900 / RATE), tmp_path / "x.xlsx")
+    elif case == "measure":
+        out = excel.write([run(board(), Settings(ref_channel=0))], tmp_path / "x.xlsx")
+    else:
+        out = excel.write([run(board(), Settings(ref_channel=0)), run(board({1: 800}), Settings(ref_channel=0))], tmp_path / "x.xlsx")
+    assert _excel_would_refuse(out) == []

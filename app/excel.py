@@ -39,7 +39,7 @@ def unit_scale(unit: str) -> float:
     raise ValueError(f"unknown time unit {unit!r}")
 
 
-def _header(ws, cols: list[str], widths: list[int] | None = None) -> int:
+def _header(ws, cols: list[str], widths: list[int] | None = None, freeze: bool = True) -> int:
     """Append the header row and style it; returns its row number (anything above it stays visible too).
 
     The row is read back after appending, never computed: an empty ws.append([])
@@ -53,7 +53,8 @@ def _header(ws, cols: list[str], widths: list[int] | None = None) -> int:
         cell.fill, cell.font = _HEAD_FILL, _HEAD_FONT
         cell.alignment = Alignment(vertical="center", wrap_text=True)
         ws.column_dimensions[get_column_letter(i)].width = (widths or [])[i - 1] if widths else X.col_width
-    ws.freeze_panes = f"A{row + 1}"
+    if freeze:                     # freeze once, never undo: openpyxl's freeze_panes = None leaves the
+        ws.freeze_panes = f"A{row + 1}"   # selection pointing at a pane that is gone -- Excel won't open that
     return row
 
 
@@ -242,7 +243,7 @@ def _sequence_sheet_compare(wb, cmp, unit: str) -> None:
 
     cols = ["Place", "A · baseline", f"Δt A [{unit}]", f"Td A, to next [{unit}]", "↔", "B · new", f"Δt B [{unit}]",
             f"Td B, to next [{unit}]", "In B vs A"]
-    top = _header(ws, cols, [7, 20, X.col_width, X.col_width, 3, 20, X.col_width, X.col_width, 30])
+    top = _header(ws, cols, [7, 20, X.col_width, X.col_width, 3, 20, X.col_width, X.col_width, 30], freeze=False)
     for k in range(max(len(order_a), len(order_b))):
         ia = order_a[k] if k < len(order_a) else None
         ib = order_b[k] if k < len(order_b) else None
@@ -274,7 +275,7 @@ def _sequence_sheet_compare(wb, cmp, unit: str) -> None:
 
     # ---- every step in A's order, against B
     cols = ["Step", "From → to", f"Td A [{unit}]", f"Td B [{unit}]", f"B − A [{unit}]", f"Allowed ± [{unit}]", "Matched", "Order"]
-    _header(ws, cols, None)
+    _header(ws, cols, None, freeze=False)
     for x in cmp.steps:
         ws.append([f"Td{x.k}", f"{x.name_i} → {x.name_j}", _num(x.td_a, sc, res), _num(x.td_b, sc, res),
                    _num(x.delta, sc, res), _num(x.limit, sc, res), "yes" if x.matched else "NO",
@@ -288,7 +289,6 @@ def _sequence_sheet_compare(wb, cmp, unit: str) -> None:
     for c, w in zip("ABCDEFGHI", [7, 20, X.col_width, X.col_width, 3, 20, X.col_width, X.col_width, 30]):
         ws.column_dimensions[c].width = max(ws.column_dimensions[c].width or 0, w)
     ws.column_dimensions["B"].width = 30
-    ws.freeze_panes = None
 
     # ---- the two figures beside the tables: the order (ladder), and when each signal fired (A vs B)
     signals = order_a + extra
